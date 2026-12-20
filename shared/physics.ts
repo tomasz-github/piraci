@@ -1,9 +1,11 @@
 import type {
+  BreakwaterDef,
   DailyChallengeInfo,
+  IslandDef,
   LevelDef,
   PortDef,
   ShipState,
-} from './gameTypes.js';
+} from './gameTypes.ts';
 
 export const SHIP_RADIUS = 1.65;
 export const SHIP_PAIR_MIN_DIST = 3.1;
@@ -118,15 +120,55 @@ export function resolveSeaBoundary(
   return hit;
 }
 
+export function getIslandContourFactor(
+  worldAngle: number,
+  island: Pick<IslandDef, 'shapeSeed' | 'shapeKind' | 'shapeAngle'>,
+): number {
+  const kind = island.shapeKind ?? 'round';
+  const a = worldAngle - (island.shapeAngle ?? 0);
+  const seed = island.shapeSeed;
+  const micro = Math.sin(a * 3 + seed) * 0.04 + Math.cos(a * 5 - seed * 1.3) * 0.025;
+
+  switch (kind) {
+    case 'oval':
+      return clamp(1 + Math.cos(a * 2) * 0.22 + micro, 0.72, 1.28);
+    case 'bean':
+      return clamp(0.98 + Math.cos(a * 2) * 0.2 + Math.sin(a) * 0.12 - Math.cos(a * 3) * 0.06 + micro, 0.68, 1.3);
+    case 'crescent': {
+      // One side carved into a gentle cove, opposite side curves outward
+      const cove = Math.max(0, Math.cos(a)) ** 2 * 0.34;
+      const horns = Math.sin(a * 2) * 0.12;
+      return clamp(1.04 - cove + Math.abs(Math.sin(a)) * 0.12 + horns * 0.2 + micro * 0.7, 0.66, 1.26);
+    }
+    case 'ridge':
+      return clamp(0.96 + Math.cos(a * 2) * 0.28 + Math.cos(a * 4) * 0.08 + micro * 0.6, 0.66, 1.34);
+    case 'starfish':
+      return clamp(0.95 + Math.cos(a * 3 + seed * 0.5) * 0.16 + Math.sin(a * 2) * 0.08 + micro * 0.6, 0.74, 1.24);
+    default:
+      return clamp(1 + Math.sin(a * 3 + seed) * 0.07 + Math.cos(a * 5 - seed) * 0.045, 0.85, 1.16);
+  }
+}
+
+export function getIslandContourRadius(
+  worldAngle: number,
+  island: Pick<IslandDef, 'radius' | 'shapeSeed' | 'shapeKind' | 'shapeAngle'>,
+): number {
+  return island.radius * getIslandContourFactor(worldAngle, island);
+}
+
 export function resolveIslandCollision(
   ship: Pick<ShipState, 'x' | 'z' | 'vx' | 'vz'>,
-  island: { x: number; z: number; radius: number },
+  island: Pick<IslandDef, 'x' | 'z' | 'radius' | 'shapeSeed' | 'shapeKind' | 'shapeAngle'>,
   shipRadius = SHIP_RADIUS,
 ): { collided: boolean; impactSpeed: number } {
   const dx = ship.x - island.x;
   const dz = ship.z - island.z;
   const dist = Math.hypot(dx, dz);
-  const minDist = island.radius * 0.94 + shipRadius;
+  const angle = dist > 0.001 ? Math.atan2(dz, dx) : 0;
+  const localR = island.shapeKind
+    ? getIslandContourRadius(angle, island)
+    : island.radius;
+  const minDist = localR * 0.94 + shipRadius;
 
   if (dist >= minDist) {
     return { collided: false, impactSpeed: 0 };
@@ -139,10 +181,75 @@ export function resolveIslandCollision(
 
   const vn = ship.vx * nx + ship.vz * nz;
   if (vn < 0) {
-    ship.vx -= 1.45 * vn * nx;
-    ship.vz -= 1.45 * vn * nz;
+    ship.vx -= 1.42 * vn * nx;
+    ship.vz -= 1.42 * vn * nz;
     ship.vx *= 0.82;
     ship.vz *= 0.82;
+    return { collided: true, impactSpeed: Math.abs(vn) };
+  }
+  return { collided: true, impactSpeed: 0 };
+}
+
+export function resolveBreakwaterCollision(
+  ship: Pick<ShipState, 'x' | 'z' | 'vx' | 'vz'>,
+  bw: BreakwaterDef,
+  shipRadius = SHIP_RADIUS,
+): { collided: boolean; impactSpeed: number } {
+  // Transform ship center into breakwater's local frame (+Z = along length)
+  const relX = ship.x - bw.x;
+  const relZ = ship.z - bw.z;
+  const cos = Math.cos(bw.angle);
+  const sin = Math.sin(bw.angle);
+  const localX = relX * cos - relZ * sin;
+  const localZ = relX * sin + relZ * cos;
+
+  const halfW = bw.width * 0.5;
+  const halfL = bw.length * 0.5;
+  const clampedX = clamp(localX, -halfW, halfW);
+  const clampedZ = clamp(localZ, -halfL, halfL);
+
+  let dx = localX - clampedX;
+  let dz = localZ - clampedZ;
+  let dist = Math.hypot(dx, dz);
+
+  if (dist >= shipRadius) {
+    return { collided: false, impactSpeed: 0 };
+  }
+
+  let lnx = 0;
+  let lnz = 1;
+  let pushDist = shipRadius - dist;
+  if (dist > 0.001) {
+    lnx = dx / dist;
+    lnz = dz / dist;
+  } else {
+    // Ship center is inside breakwater box: push out nearest face
+    const penX = halfW - Math.abs(localX);
+    const penZ = halfL - Math.abs(localZ);
+    if (penX < penZ) {
+      lnx = localX >= 0 ? 1 : -1;
+      lnz = 0;
+      pushDist = penX + shipRadius;
+    } else {
+      lnx = 0;
+      lnz = localZ >= 0 ? 1 : -1;
+      pushDist = penZ + shipRadius;
+    }
+  }
+
+  // Rotate normal back to world coordinates
+  const nx = lnx * cos + lnz * sin;
+  const nz = -lnx * sin + lnz * cos;
+
+  ship.x += nx * pushDist;
+  ship.z += nz * pushDist;
+
+  const vn = ship.vx * nx + ship.vz * nz;
+  if (vn < 0) {
+    ship.vx -= 1.45 * vn * nx;
+    ship.vz -= 1.45 * vn * nz;
+    ship.vx *= 0.8;
+    ship.vz *= 0.8;
     return { collided: true, impactSpeed: Math.abs(vn) };
   }
   return { collided: true, impactSpeed: 0 };

@@ -11,8 +11,11 @@ import {
   computeRaftPositions,
   findNearestUnvisitedPort,
   formatTimeMs,
+  getIslandContourFactor,
+  getIslandContourRadius,
   isInsidePort,
   normalizeAngle,
+  resolveBreakwaterCollision,
   resolveIslandCollision,
   resolveSeaBoundary,
   resolveShipPairCollision,
@@ -64,8 +67,9 @@ describe('Handcrafted levels (1–10)', () => {
           `Port ${port.id} out of bounds on level ${level.id}`,
         );
         for (const island of level.islands) {
+          const ang = Math.atan2(port.z - island.z, port.x - island.x);
           const dist = Math.hypot(port.x - island.x, port.z - island.z);
-          const minClear = island.radius * 0.94 + SHIP_RADIUS;
+          const minClear = getIslandContourRadius(ang, island) * 0.94 + SHIP_RADIUS;
           assert.ok(
             dist >= minClear,
             `Port ${port.id} overlaps island ${island.id} on level ${level.id} (${dist.toFixed(2)} < ${minClear.toFixed(2)})`,
@@ -80,10 +84,12 @@ describe('Handcrafted levels (1–10)', () => {
           `Spawn out of bounds on level ${level.id}`,
         );
         for (const island of level.islands) {
+          const ang = Math.atan2(sp.z - island.z, sp.x - island.x);
           const dist = Math.hypot(sp.x - island.x, sp.z - island.z);
+          const minClear = getIslandContourRadius(ang, island) * 0.94 + SHIP_RADIUS;
           assert.ok(
-            dist >= island.radius + SHIP_RADIUS,
-            `Spawn overlaps island ${island.id} on level ${level.id}`,
+            dist >= minClear,
+            `Spawn overlaps island ${island.id} on level ${level.id} (${dist.toFixed(2)} < ${minClear.toFixed(2)})`,
           );
         }
       }
@@ -185,13 +191,52 @@ describe('Navigation, physics & collisions', () => {
   });
 
   it('pushes ship out of island and damps impact velocity without NaN even at exact center', () => {
-    const island = { x: 0, z: 0, radius: 6 };
+    const island = { x: 0, z: 0, radius: 6, shapeSeed: 42 };
     const ship = { x: 0, z: 0, vx: 0, vz: -8 };
     const res = resolveIslandCollision(ship, island);
     assert.equal(res.collided, true);
     assert.ok(Number.isFinite(ship.x) && Number.isFinite(ship.z));
     assert.ok(Math.hypot(ship.x, ship.z) >= island.radius * 0.94 + SHIP_RADIUS - 1e-6);
     assert.ok(ship.vz > 0);
+  });
+
+  it('computes distinct bounded contour radii across all island shape kinds', () => {
+    const kinds = ['round', 'oval', 'bean', 'crescent', 'ridge', 'starfish'] as const;
+    for (const kind of kinds) {
+      let minF = Infinity;
+      let maxF = -Infinity;
+      for (let i = 0; i < 32; i++) {
+        const ang = (i / 32) * Math.PI * 2;
+        const f = getIslandContourFactor(ang, { shapeSeed: 123, shapeKind: kind, shapeAngle: 0.35 });
+        assert.ok(Number.isFinite(f) && f > 0.45 && f < 1.55, `${kind} factor out of range: ${f}`);
+        minF = Math.min(minF, f);
+        maxF = Math.max(maxF, f);
+      }
+      if (kind !== 'round') {
+        assert.ok(maxF - minF > 0.14, `${kind} shape should visibly vary contour (span=${(maxF - minF).toFixed(3)})`);
+      }
+    }
+  });
+
+  it('pushes ship out of rotated breakwater and bounces velocity without NaN', () => {
+    const bw = { id: 'bw-test', x: 5, z: -3, angle: Math.PI / 4, length: 6, width: 1.5, beaconColor: 'red' as const };
+    // Exact center overlap
+    const centered = { x: 5, z: -3, vx: 6, vz: -4 };
+    const hitCenter = resolveBreakwaterCollision(centered, bw, SHIP_RADIUS);
+    assert.equal(hitCenter.collided, true);
+    assert.ok(Number.isFinite(centered.x) && Number.isFinite(centered.z));
+    assert.ok(Math.hypot(centered.x - bw.x, centered.z - bw.z) >= bw.width * 0.5 + SHIP_RADIUS - 1e-5);
+
+    // Side graze moving straight into the wall
+    const side = { x: 5 + 1.0, z: -3 - 1.0, vx: -5, vz: 5 };
+    const hitSide = resolveBreakwaterCollision(side, bw, SHIP_RADIUS);
+    assert.equal(hitSide.collided, true);
+    assert.ok(hitSide.impactSpeed > 0);
+    assert.ok(side.vx > -5 && side.vz < 5);
+
+    // Clearly far away
+    const far = { x: 20, z: 20, vx: 3, vz: 0 };
+    assert.equal(resolveBreakwaterCollision(far, bw, SHIP_RADIUS).collided, false);
   });
 
   it('detects generous port capture radius accurately', () => {
@@ -248,6 +293,7 @@ describe('Scoring & star ratings', () => {
       targetTimeSec: 30,
     };
 
+    const budget = level.twoStarTimeSec + 25;
     const gold = calculateFinishRewards({
       rank: 1,
       finishTimeMs: 25000,
@@ -256,7 +302,7 @@ describe('Scoring & star ratings', () => {
       dailyChallenge: daily,
     });
     assert.equal(gold.stars, 3);
-    assert.equal(gold.finishBonus, 250 + Math.round((70 - 25) * 6) + 300);
+    assert.equal(gold.finishBonus, 250 + Math.round((budget - 25) * 6) + 300);
 
     const silver = calculateFinishRewards({
       rank: 2,
@@ -266,7 +312,7 @@ describe('Scoring & star ratings', () => {
       dailyChallenge: daily,
     });
     assert.equal(silver.stars, 2);
-    assert.equal(silver.finishBonus, 150 + Math.round((70 - 40) * 6) + 120);
+    assert.equal(silver.finishBonus, 150 + Math.round((budget - 40) * 6) + 120);
 
     const bronze = calculateFinishRewards({
       rank: 3,
@@ -281,34 +327,97 @@ describe('Scoring & star ratings', () => {
 });
 
 describe('Playability & geometry safety across all 10 levels', () => {
-  it('maintains navigable gaps between all island pairs for kids', () => {
+  it('maintains navigable gaps between all island pairs using exact contours', () => {
     const minNavigableGap = SHIP_RADIUS * 2.5;
     for (const level of LEVELS) {
       for (let i = 0; i < level.islands.length; i++) {
         for (let j = i + 1; j < level.islands.length; j++) {
           const a = level.islands[i];
           const b = level.islands[j];
-          const gap = Math.hypot(a.x - b.x, a.z - b.z) - (a.radius + b.radius) * 0.94;
+          let minGap = Infinity;
+          for (let k = 0; k < 36; k++) {
+            const angA = (k / 36) * Math.PI * 2;
+            const ra = getIslandContourRadius(angA, a) * 0.94;
+            const px = a.x + Math.cos(angA) * ra;
+            const pz = a.z + Math.sin(angA) * ra;
+            const angB = Math.atan2(pz - b.z, px - b.x);
+            const gap = Math.hypot(px - b.x, pz - b.z) - getIslandContourRadius(angB, b) * 0.94;
+            if (gap < minGap) minGap = gap;
+          }
           assert.ok(
-            gap >= minNavigableGap,
-            `Level ${level.id} islands ${a.id}-${b.id} gap ${gap.toFixed(2)} < ${minNavigableGap.toFixed(2)}`,
+            minGap >= minNavigableGap,
+            `Level ${level.id} islands ${a.id}-${b.id} gap ${minGap.toFixed(2)} < ${minNavigableGap.toFixed(2)}`,
           );
         }
       }
     }
   });
 
-  it('keeps boost buoys clear of islands and whirlpools clear of spawns and ports', () => {
+  it('keeps boost buoys, whirlpools, and moving rafts clear of islands, ports, and breakwaters', () => {
+    const pointToBwDist = (px: number, pz: number, bw: { x: number; z: number; angle: number; width: number; length: number }) => {
+      const dx = px - bw.x;
+      const dz = pz - bw.z;
+      const cos = Math.cos(bw.angle);
+      const sin = Math.sin(bw.angle);
+      const lx = dx * cos - dz * sin;
+      const lz = dx * sin + dz * cos;
+      const ox = Math.max(0, Math.abs(lx) - bw.width * 0.5);
+      const oz = Math.max(0, Math.abs(lz) - bw.length * 0.5);
+      return Math.hypot(ox, oz);
+    };
+
     for (const level of LEVELS) {
-      for (const boost of level.boosts) {
-        for (const isl of level.islands) {
-          const dist = Math.hypot(boost.x - isl.x, boost.z - isl.z);
+      const bws = level.breakwaters ?? [];
+      assert.ok(bws.length >= 1, `Level ${level.id} should include at least one breakwater`);
+
+      // Variety of island shapes on every level
+      const shapes = new Set(level.islands.map((i) => i.shapeKind ?? 'round'));
+      assert.ok(shapes.size >= 2, `Level ${level.id} should use multiple island shape kinds`);
+
+      for (const bw of bws) {
+        const cos = Math.cos(bw.angle);
+        const sin = Math.sin(bw.angle);
+        const tips = [
+          [bw.x + sin * bw.length * 0.5, bw.z + cos * bw.length * 0.5],
+          [bw.x - sin * bw.length * 0.5, bw.z - cos * bw.length * 0.5],
+        ];
+        for (const [tx, tz] of tips) {
           assert.ok(
-            dist >= isl.radius * 0.94 + SHIP_RADIUS,
-            `Level ${level.id} boost ${boost.id} overlaps island ${isl.id}`,
+            Math.abs(tx) <= level.worldHalfW - 0.8 && Math.abs(tz) <= level.worldHalfH - 0.8,
+            `Level ${level.id} breakwater ${bw.id} tip out of bounds`,
+          );
+        }
+        for (const port of level.ports) {
+          assert.ok(
+            pointToBwDist(port.x, port.z, bw) >= port.captureRadius * 0.45,
+            `Level ${level.id} breakwater ${bw.id} blocks port ${port.id} center`,
+          );
+        }
+        for (const sp of level.spawnPoints) {
+          assert.ok(
+            pointToBwDist(sp.x, sp.z, bw) >= SHIP_RADIUS + 0.8,
+            `Level ${level.id} breakwater ${bw.id} too close to spawn`,
           );
         }
       }
+
+      for (const boost of level.boosts) {
+        for (const isl of level.islands) {
+          const ang = Math.atan2(boost.z - isl.z, boost.x - isl.x);
+          const dist = Math.hypot(boost.x - isl.x, boost.z - isl.z);
+          assert.ok(
+            dist >= getIslandContourRadius(ang, isl) * 0.94 + SHIP_RADIUS,
+            `Level ${level.id} boost ${boost.id} overlaps island ${isl.id}`,
+          );
+        }
+        for (const bw of bws) {
+          assert.ok(
+            pointToBwDist(boost.x, boost.z, bw) >= SHIP_RADIUS + 0.6,
+            `Level ${level.id} boost ${boost.id} overlaps breakwater ${bw.id}`,
+          );
+        }
+      }
+
       for (const wp of level.whirlpools) {
         for (const sp of level.spawnPoints) {
           const dist = Math.hypot(wp.x - sp.x, wp.z - sp.z);
@@ -319,19 +428,16 @@ describe('Playability & geometry safety across all 10 levels', () => {
           assert.ok(dist >= wp.radius + 1.0, `Level ${level.id} whirlpool ${wp.id} too close to port ${port.id}`);
         }
       }
-    }
-  });
 
-  it('keeps moving merchant rafts clear of islands and ports over their full cycle', () => {
-    for (const level of LEVELS) {
       for (let t = 0; t <= 24; t += 0.25) {
         const positions = computeRaftPositions(level, t);
         positions.forEach((pos, idx) => {
           const def = level.rafts[idx];
           for (const isl of level.islands) {
+            const ang = Math.atan2(pos.z - isl.z, pos.x - isl.x);
             const dist = Math.hypot(pos.x - isl.x, pos.z - isl.z);
             assert.ok(
-              dist >= isl.radius * 0.94 + def.radius,
+              dist >= getIslandContourRadius(ang, isl) * 0.94 + def.radius,
               `Level ${level.id} raft ${def.id} clips island ${isl.id} at t=${t.toFixed(2)}`,
             );
           }
@@ -340,6 +446,12 @@ describe('Playability & geometry safety across all 10 levels', () => {
             assert.ok(
               dist >= def.radius + SHIP_RADIUS + 0.5,
               `Level ${level.id} raft ${def.id} blocks port ${port.id} at t=${t.toFixed(2)}`,
+            );
+          }
+          for (const bw of bws) {
+            assert.ok(
+              pointToBwDist(pos.x, pos.z, bw) >= def.radius + 0.3,
+              `Level ${level.id} raft ${def.id} hits breakwater ${bw.id} at t=${t.toFixed(2)}`,
             );
           }
         });
@@ -368,7 +480,7 @@ describe('Playability & geometry safety across all 10 levels', () => {
         cz = rem[bestIdx].z;
         rem.splice(bestIdx, 1);
       }
-      const estimatedEasySec = tourDist / 10.2;
+      const estimatedEasySec = tourDist / 6.2;
       assert.ok(
         level.parTimeSec >= estimatedEasySec * 1.4,
         `Level ${level.id} parTimeSec ${level.parTimeSec}s too tight for kids (est ${estimatedEasySec.toFixed(1)}s)`,
@@ -425,7 +537,7 @@ describe('Security validation, ship collisions & daily streaks', () => {
   });
 
   it('steers right when steer=+1 and left when steer=-1 from north heading', () => {
-    const turnRate = 2.45;
+    const turnRate = 1.65;
     const dt = 1 / 30;
     const headingNorth = Math.PI;
     const afterRight = normalizeAngle(headingNorth - 1 * turnRate * dt);

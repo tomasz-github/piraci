@@ -3,6 +3,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { LevelDef, MapTheme, RoomEvent, RoomSnapshot } from '../../shared/gameTypes';
 import {
   buildBoostBuoy,
+  buildBreakwaterMesh,
   buildCloud,
   buildDistantArchipelago,
   buildDolphin,
@@ -581,6 +582,12 @@ export class SeaSceneEngine {
       this.levelGroup.add(rig.group);
       this.portRigs.push(rig);
     });
+
+    if (level.breakwaters) {
+      for (const bw of level.breakwaters) {
+        this.levelGroup.add(buildBreakwaterMesh(bw, mats));
+      }
+    }
 
     for (const boost of level.boosts) {
       const g = buildBoostBuoy(boost);

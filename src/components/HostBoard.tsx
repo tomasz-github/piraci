@@ -67,6 +67,7 @@ export function HostBoard() {
   const savedFinishIdsRef = useRef<Set<string>>(new Set());
   const keysRef = useRef<Set<string>>(new Set());
   const toastSeqRef = useRef(0);
+  const prevPhaseRef = useRef<RoomSnapshot['phase']>('lobby');
 
   const [roomCode] = useState<string>(getRoomCodeFromUrl);
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
@@ -163,13 +164,24 @@ export function HostBoard() {
           setSnapshot(snap);
           engineRef.current?.syncSnapshot(snap, level);
 
+          // Automatically hide QR / drawers when race countdown or start fires (including from phones!)
+          if (
+            (snap.phase === 'countdown' || snap.phase === 'racing') &&
+            prevPhaseRef.current !== snap.phase
+          ) {
+            setOpenModal('none');
+          }
+          prevPhaseRef.current = snap.phase;
+
           // Sound effects & toast banners from authoritative events
           for (const e of snap.events) {
             if (e.type === 'countdown_tick') {
               savedFinishIdsRef.current.clear();
+              setOpenModal('none');
               soundFX.countdownTick();
             } else if (e.type === 'race_start') {
               savedFinishIdsRef.current.clear();
+              setOpenModal('none');
               soundFX.raceStart();
               showToast('Płyniemy!', `Odwiedź wszystkie ${level.ports.length} porty`, '#f59e0b');
             } else if (e.type === 'race_reset') {
@@ -332,8 +344,8 @@ export function HostBoard() {
       <div ref={mountRef} className="h-full w-full" />
 
       {webglLost && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#082032]/90 text-white">
-          <div className="max-w-sm rounded-2xl border border-white/15 bg-[#0d2e47] p-6 text-center">
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#082032]/90 p-4 text-white">
+          <div className="w-full max-w-sm rounded-2xl border border-white/15 bg-[#0d2e47] p-6 text-center">
             <h2 className="font-display text-xl font-bold">Odświeżanie widoku 3D</h2>
             <p className="mt-2 text-sm text-sky-100/80">
               Utracono na chwilę połączenie z grafiką. Przeglądarka automatycznie przywraca mapę morza.
@@ -343,15 +355,15 @@ export function HostBoard() {
       )}
 
       {/* Minimal Top-Left Title & Current Map Info */}
-      <div className="pointer-events-none absolute left-4 top-4 z-10 flex flex-col gap-1 rounded-xl border border-white/15 bg-[#082032]/85 px-4 py-2.5 text-white shadow-lg">
-        <div className="flex items-center gap-2.5">
-          <h1 className="font-display text-lg font-bold tracking-tight whitespace-nowrap">Kurs na Port</h1>
-          <span className="text-white/30">·</span>
-          <span className="text-xs font-medium text-amber-300 whitespace-nowrap">
+      <div className="pointer-events-none absolute left-3 top-3 z-10 flex max-w-[calc(100vw-1.5rem)] flex-col gap-1 rounded-xl border border-white/15 bg-[#082032]/85 px-3.5 py-2.5 text-white shadow-lg sm:left-4 sm:top-4 sm:max-w-[min(440px,calc(100vw-2rem))] sm:px-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5">
+          <h1 className="font-display text-base font-bold tracking-tight whitespace-nowrap sm:text-lg">Kurs na Port</h1>
+          <span className="hidden text-white/30 sm:inline">·</span>
+          <span className="min-w-0 truncate text-xs font-medium text-amber-300">
             {currentLevel.id}/10 · {currentLevel.name}
           </span>
         </div>
-        <div className="flex items-center gap-2 text-xs text-sky-100/80">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-sky-100/80">
           <span>{themeBadge}</span>
           <span>·</span>
           <span>{currentLevel.ports.length} porty</span>
@@ -370,13 +382,13 @@ export function HostBoard() {
 
       {/* Minimal Top-Right Live Race Standings (only when players joined) */}
       {players.length > 0 && (
-        <div className="pointer-events-none absolute right-4 top-4 z-10 min-w-[200px] rounded-xl border border-white/15 bg-[#082032]/85 px-3.5 py-2.5 text-white shadow-lg">
-          <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-sky-200/80">
-            <span className="flex items-center gap-1">
-              <Users className="h-3 w-3 text-amber-300" />
+        <div className="pointer-events-none absolute left-3 top-[5.25rem] z-10 w-[min(230px,calc(100vw-1.5rem))] rounded-xl border border-white/15 bg-[#082032]/85 px-3.5 py-2.5 text-white shadow-lg sm:left-auto sm:right-4 sm:top-4 sm:w-auto sm:min-w-[205px] sm:max-w-[260px]">
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-sky-200/80">
+            <span className="flex items-center gap-1 whitespace-nowrap">
+              <Users className="h-3 w-3 shrink-0 text-amber-300" />
               Załoga ({players.length}/6)
             </span>
-            <span>Porty · Pkt</span>
+            <span className="whitespace-nowrap">Porty · Pkt</span>
           </div>
           <div className="space-y-1">
             {sortedStandings.slice(0, 6).map((p) => (
@@ -401,11 +413,11 @@ export function HostBoard() {
       {toast && (
         <div
           key={toast.id}
-          className="pointer-events-none absolute left-1/2 top-5 z-20 -translate-x-1/2 rounded-xl border border-amber-300/40 bg-[#082032]/92 px-5 py-2.5 text-center text-white shadow-xl"
+          className="pointer-events-none absolute left-1/2 top-4 z-20 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl border border-amber-300/40 bg-[#082032]/92 px-4 py-2 text-center text-white shadow-xl sm:top-5 sm:px-5 sm:py-2.5"
         >
-          <div className="flex items-center justify-center gap-2 font-display text-base font-bold">
-            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: toast.color }} />
-            <span>{toast.text}</span>
+          <div className="flex items-center justify-center gap-2 font-display text-sm font-bold sm:text-base">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: toast.color }} />
+            <span className="truncate">{toast.text}</span>
           </div>
           {toast.sub && <div className="font-mono text-xs text-amber-300 tabular-nums">{toast.sub}</div>}
         </div>
@@ -413,10 +425,10 @@ export function HostBoard() {
 
       {/* Countdown Overlay (3, 2, 1!) */}
       {phase === 'countdown' && snapshot && (
-        <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center">
-          <div className="rounded-3xl border border-amber-300/50 bg-[#082032]/82 px-14 py-8 text-center shadow-2xl">
+        <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center p-4">
+          <div className="rounded-3xl border border-amber-300/50 bg-[#082032]/82 px-8 py-6 text-center shadow-2xl sm:px-14 sm:py-8">
             <div className="text-xs font-medium text-amber-200">Przygotuj ster!</div>
-            <div className="font-display text-8xl font-bold leading-none text-amber-400 tabular-nums">
+            <div className="font-display text-6xl font-bold leading-none text-amber-400 tabular-nums sm:text-8xl">
               {snapshot.countdownSec || 'Start!'}
             </div>
           </div>
@@ -425,44 +437,44 @@ export function HostBoard() {
 
       {/* Race Finished Podium Overlay */}
       {phase === 'finished' && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#04131f]/72 p-4">
-          <div className="w-full max-w-xl rounded-2xl border border-amber-300/40 bg-[#0a253a] p-6 text-white shadow-2xl">
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#04131f]/72 p-3 sm:p-4">
+          <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-amber-300/40 bg-[#0a253a] p-5 text-white shadow-2xl sm:p-6">
             <div className="text-center">
               <p className="text-xs font-medium text-amber-300">
                 {isDailyMode ? `Wyzwanie dnia · ${dailyChallenge.title}` : `Plansza ${currentLevel.id} · ${currentLevel.name}`}
               </p>
-              <h2 className="mt-1 font-display text-3xl font-bold tracking-tight">Meta! Brawo kapitanowie!</h2>
+              <h2 className="mt-1 font-display text-2xl font-bold tracking-tight sm:text-3xl">Meta! Brawo kapitanowie!</h2>
             </div>
 
             <div className="mt-5 space-y-2">
               {sortedStandings.map((p, idx) => (
                 <div
                   key={p.id}
-                  className={`flex items-center justify-between rounded-xl border px-4 py-3 ${
+                  className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-3 sm:px-4 ${
                     idx === 0
                       ? 'border-amber-300/50 bg-amber-400/15'
                       : 'border-white/10 bg-white/5'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <span className="font-display text-xl font-bold text-amber-300 tabular-nums">
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <span className="shrink-0 font-display text-xl font-bold text-amber-300 tabular-nums">
                       {idx + 1}.
                     </span>
                     <span
-                      className="h-3.5 w-3.5 rounded-full border border-white/50"
+                      className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/50"
                       style={{ backgroundColor: p.color }}
                     />
-                    <div>
-                      <div className="font-medium text-white">{p.name}</div>
-                      <div className="flex items-center gap-1 text-xs text-sky-200/80 tabular-nums">
-                        <span>{p.visitedPortIds.length}/{currentLevel.ports.length} porty</span>
+                    <div className="min-w-0">
+                      <div className="truncate font-medium text-white">{p.name}</div>
+                      <div className="flex flex-wrap items-center gap-1 text-xs text-sky-200/80 tabular-nums">
+                        <span className="whitespace-nowrap">{p.visitedPortIds.length}/{currentLevel.ports.length} porty</span>
                         <span>·</span>
-                        <span>{p.finishTimeMs !== null ? formatTimeMs(p.finishTimeMs) : '—'}</span>
+                        <span className="whitespace-nowrap">{p.finishTimeMs !== null ? formatTimeMs(p.finishTimeMs) : '—'}</span>
                       </div>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="font-mono text-base font-semibold text-amber-300 tabular-nums">
+                  <div className="shrink-0 text-right">
+                    <div className="whitespace-nowrap font-mono text-base font-semibold text-amber-300 tabular-nums">
                       {p.score} pkt
                     </div>
                     <div className="flex justify-end gap-0.5">
@@ -516,7 +528,7 @@ export function HostBoard() {
         </button>
 
         {dockOpen && (
-          <div className="pointer-events-auto flex w-full flex-wrap items-center justify-center gap-2 rounded-2xl border border-amber-300/25 bg-[#082032]/90 px-3 py-2.5 text-white shadow-2xl sm:flex-nowrap sm:justify-between">
+          <div className="pointer-events-auto flex w-full flex-wrap items-center justify-center gap-2 rounded-2xl border border-amber-300/25 bg-[#082032]/90 px-3 py-2.5 text-white shadow-2xl md:flex-nowrap md:justify-between">
             {/* Primary Race Actions */}
             <div className="flex items-center gap-2">
               {phase === 'racing' || phase === 'countdown' ? (

@@ -8,16 +8,34 @@ import {
   Trophy,
   Star,
   Check,
+  Play,
+  Map as MapIcon,
+  Calendar,
+  X,
+  ArrowRight,
 } from 'lucide-react';
 import {
   PLAYER_PALETTES,
   type ClientToServerMessage,
+  type MapTheme,
   type RoomSnapshot,
   type ServerToClientMessage,
   type ShipState,
 } from '../../shared/gameTypes';
-import { getLevelById } from '../../shared/levels';
+import { LEVELS, getDailyChallenge, getLevelById } from '../../shared/levels';
 import { formatTimeMs } from '../game/storage';
+
+const THEME_NAMES: Record<MapTheme, string> = {
+  tropical: 'Tropiki',
+  medieval: 'Średniowiecze',
+  greek: 'Grecja',
+};
+
+const THEME_SWATCH: Record<MapTheme, string> = {
+  tropical: '#0ea5c6',
+  medieval: '#5b6f7f',
+  greek: '#1d5fd1',
+};
 
 const STORAGE_PLAYER_KEY = 'kurs-na-port:phone-player:v1';
 
@@ -73,9 +91,11 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
   const [steerUi, setSteerUi] = useState(0);
   const [throttleUi, setThrottleUi] = useState(0);
   const [flashMsg, setFlashMsg] = useState<{ text: string; sub?: string; color: string } | null>(null);
+  const [showLevels, setShowLevels] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const controlRef = useRef({ steer: 0, throttle: 0 });
+  const smoothedRef = useRef({ steer: 0, throttle: 0 });
   const heldDirRef = useRef({ left: false, right: false });
   const joinInfoRef = useRef({ name: prefs.name, colorIndex: prefs.colorIndex });
   const phaseRef = useRef<RoomSnapshot['phase']>('lobby');
@@ -174,6 +194,9 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
           if (found) setMyShip(found);
         } else if (msg.type === 'snapshot' && msg.snapshot) {
           setSnapshot(msg.snapshot);
+          if (msg.snapshot.phase === 'countdown' || msg.snapshot.phase === 'racing') {
+            setShowLevels(false);
+          }
           const found = msg.snapshot.players.find((p) => p.id === prefs.playerId);
           if (found) setMyShip(found);
         } else if (msg.type === 'feedback' && msg.feedback) {
@@ -229,11 +252,20 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
         return;
       }
       sentFinishedIdle = false;
-      const steer = controlRef.current.steer;
-      let throttle = controlRef.current.throttle;
-      if (autoSail && throttle >= -0.05) {
-        throttle = Math.max(throttle, 0.88);
+      const targetSteer = controlRef.current.steer;
+      let targetThrottle = controlRef.current.throttle;
+      if (autoSail && targetThrottle >= -0.05) {
+        targetThrottle = Math.max(targetThrottle, 0.72);
       }
+
+      // Smooth & calm response without twitchiness
+      const alpha = mode === 'tilt' ? 0.3 : 0.46;
+      smoothedRef.current.steer += (targetSteer - smoothedRef.current.steer) * alpha;
+      smoothedRef.current.throttle += (targetThrottle - smoothedRef.current.throttle) * (mode === 'tilt' ? 0.32 : 0.5);
+      if (Math.abs(smoothedRef.current.steer) < 0.008 && targetSteer === 0) smoothedRef.current.steer = 0;
+
+      const steer = smoothedRef.current.steer;
+      const throttle = smoothedRef.current.throttle;
       ws.send(
         JSON.stringify({
           type: 'player:input',
@@ -278,21 +310,22 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
         dSpeedDeg = rawGamma - calibrationRef.current.gamma;
       }
 
-      // Smooth kid-friendly deadzone & max tilt (28 deg = full turn)
-      const applyDeadzone = (deg: number, dz: number, maxDeg: number) => {
+      // Balanced gentle curve: small deadzone (3.5°), full turn at 28°, slight softening near center
+      const applySoftCurve = (deg: number, dz: number, maxDeg: number, power: number) => {
         if (Math.abs(deg) <= dz) return 0;
         const sign = deg > 0 ? 1 : -1;
-        return sign * Math.min(1, (Math.abs(deg) - dz) / (maxDeg - dz));
+        const norm = Math.min(1, (Math.abs(deg) - dz) / (maxDeg - dz));
+        return sign * Math.pow(norm, power);
       };
 
-      const steer = applyDeadzone(dSteerDeg, 4.5, 28);
+      const steer = applySoftCurve(dSteerDeg, 4.5, 32, 1.25) * 0.95;
       // Tilt forward (phone top away from player -> beta decreases) = faster!
       const tiltForward = -dSpeedDeg;
       const throttle = autoSail
-        ? tiltForward < -14
-          ? -0.35
-          : Math.min(1, Math.max(0.75, 0.85 + tiltForward / 45))
-        : applyDeadzone(tiltForward, 5, 26);
+        ? tiltForward < -18
+          ? -0.25
+          : Math.min(0.95, Math.max(0.55, 0.72 + tiltForward / 55))
+        : applySoftCurve(tiltForward, 5, 30, 1.2);
 
       controlRef.current.steer = steer;
       controlRef.current.throttle = throttle;
@@ -341,6 +374,7 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
     }
     heldDirRef.current = { left: false, right: false };
     controlRef.current = { steer: 0, throttle: 0 };
+    smoothedRef.current = { steer: 0, throttle: autoSail ? 0.72 : 0 };
     calibrationRef.current.hasBaseline = false;
     setTiltEnabled(true);
     setMode('tilt');
@@ -367,21 +401,30 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
     await requestTiltPermissionAndStart();
   };
 
-  // Virtual finger steering handlers
+  // Virtual finger steering handlers (smooth & immediately responsive)
   const updateTouchControl = (clientX: number, clientY: number) => {
     const rect = padRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const maxR = Math.min(rect.width, rect.height) * 0.36;
+    const maxR = Math.min(rect.width, rect.height) * 0.34;
     const dx = clientX - touchAnchorRef.current.x;
     const dy = clientY - touchAnchorRef.current.y;
-    const steer = Math.max(-1, Math.min(1, dx / Math.max(40, maxR)));
-    const forward = Math.max(-0.5, Math.min(1, -dy / Math.max(40, maxR)));
+    const rawSteer = dx / Math.max(44, maxR);
+    const absS = Math.abs(rawSteer);
+    const steer =
+      absS <= 0.06
+        ? 0
+        : Math.sign(rawSteer) * Math.pow(Math.min(1, (absS - 0.06) / 0.94), 1.12) * 0.92;
+    const forward = Math.max(-0.45, Math.min(0.95, -dy / Math.max(44, maxR)));
     controlRef.current.steer = steer;
-    controlRef.current.throttle = autoSail && forward >= -0.25 ? Math.max(0.88, forward) : forward;
+    controlRef.current.throttle = autoSail && forward >= -0.2 ? Math.max(0.72, forward) : forward;
   };
 
   const handlePadDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Some browsers reject capture on synthetic events
+    }
     padActiveRef.current = true;
     touchAnchorRef.current = { x: e.clientX, y: e.clientY };
     updateTouchControl(e.clientX, e.clientY);
@@ -392,7 +435,14 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
     updateTouchControl(e.clientX, e.clientY);
   };
 
-  const handlePadUp = () => {
+  const handlePadUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors
+    }
     padActiveRef.current = false;
     controlRef.current.steer = 0;
     controlRef.current.throttle = 0;
@@ -402,27 +452,63 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
     heldDirRef.current[side] = pressed;
     const { left, right } = heldDirRef.current;
     if (left && !right) {
-      controlRef.current.steer = -0.95;
-      controlRef.current.throttle = 0.95;
+      controlRef.current.steer = -0.82;
+      controlRef.current.throttle = 0.78;
     } else if (right && !left) {
-      controlRef.current.steer = 0.95;
-      controlRef.current.throttle = 0.95;
+      controlRef.current.steer = 0.82;
+      controlRef.current.throttle = 0.78;
     } else {
       controlRef.current.steer = 0;
       controlRef.current.throttle = 0;
     }
   };
 
+  const handleStartFromPhone = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    triggerVibrate(45);
+    setShowLevels(false);
+    ws.send(JSON.stringify({ type: 'player:start_race' } satisfies ClientToServerMessage));
+  }, [triggerVibrate]);
+
+  const handleSelectLevelFromPhone = useCallback(
+    (levelId: number, isDailyMode: boolean) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      triggerVibrate(30);
+      setShowLevels(false);
+      ws.send(
+        JSON.stringify({
+          type: 'player:select_level',
+          levelId,
+          isDailyMode,
+        } satisfies ClientToServerMessage),
+      );
+    },
+    [triggerVibrate],
+  );
+
   const currentLevel = useMemo(
     () => getLevelById(snapshot?.levelId ?? 1),
     [snapshot?.levelId],
   );
+  const handleNextLevelFromPhone = useCallback(() => {
+    const nextId = currentLevel.id < LEVELS.length ? currentLevel.id + 1 : 1;
+    handleSelectLevelFromPhone(nextId, false);
+  }, [currentLevel.id, handleSelectLevelFromPhone]);
+
+  const dailyChallenge = snapshot?.dailyChallenge ?? getDailyChallenge();
+  const dailyLevel = useMemo(
+    () => getLevelById(dailyChallenge.levelId),
+    [dailyChallenge.levelId],
+  );
+  const canChangeLevel = snapshot?.phase === 'lobby' || snapshot?.phase === 'finished';
   const activeColor = myShip?.color ?? PLAYER_PALETTES[colorIndex].color;
 
   // --- JOIN SCREEN ---
   if (!joined) {
     return (
-      <div className="flex min-h-full w-full flex-col justify-between bg-[#082032] p-5 text-white">
+      <div className="flex h-full w-full flex-col justify-between overflow-y-auto bg-[#082032] p-5 text-white">
         <div className="pt-2 text-center">
           <div className="text-xs font-medium text-amber-300">Pokój {roomCode} · Bez instalowania</div>
           <h1 className="mt-1 font-display text-3xl font-bold tracking-tight">Kurs na Port</h1>
@@ -465,7 +551,7 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
                   >
                     {colorIndex === idx && <Check className="h-4 w-4 text-white" />}
                   </span>
-                  <span className="truncate text-[11px] font-medium text-sky-100">{pal.name.split(' ')[1] ?? pal.name}</span>
+                  <span className="max-w-full truncate text-[11px] font-medium text-sky-100">{pal.name.split(' ')[1] ?? pal.name}</span>
                 </button>
               ))}
             </div>
@@ -491,24 +577,24 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
     <div className="touch-controller-surface flex h-full w-full flex-col bg-[#082032] text-white">
       {/* Top compact captain status bar */}
       <div
-        className="flex items-center justify-between border-b border-white/12 px-4 py-3"
+        className="flex shrink-0 items-center justify-between gap-3 border-b border-white/12 px-4 py-3"
         style={{ borderTop: `4px solid ${activeColor}` }}
       >
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: activeColor }} />
             <span className="truncate font-display text-base font-bold">{myShip?.name ?? nameDraft}</span>
           </div>
-          <div className="text-[11px] text-sky-200/80 tabular-nums">
+          <div className="truncate text-[11px] text-sky-200/80 tabular-nums">
             {wsConnected ? `Plansza ${currentLevel.id}: ${currentLevel.name}` : 'Łączenie…'}
           </div>
         </div>
 
-        <div className="text-right font-mono tabular-nums">
-          <div className="text-sm font-bold text-amber-300">
+        <div className="shrink-0 text-right font-mono tabular-nums">
+          <div className="whitespace-nowrap text-sm font-bold text-amber-300">
             {myShip?.visitedPortIds.length ?? 0}/{currentLevel.ports.length} porty
           </div>
-          <div className="text-[11px] text-sky-200/80">{myShip?.score ?? 0} pkt</div>
+          <div className="whitespace-nowrap text-[11px] text-sky-200/80">{myShip?.score ?? 0} pkt</div>
         </div>
       </div>
 
@@ -529,17 +615,17 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
       )}
 
       {/* Mode toggle bar */}
-      <div className="mx-4 mt-3 flex items-center gap-2">
-        <div className="flex flex-1 rounded-xl bg-[#061826] p-1">
+      <div className="mx-3 mt-3 flex shrink-0 items-center gap-2 sm:mx-4">
+        <div className="flex min-w-0 flex-1 rounded-xl bg-[#061826] p-1">
           <button
             type="button"
             onClick={() => requestTiltPermissionAndStart()}
             disabled={!tiltSupported}
-            className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+            className={`flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-2.5 text-[11px] font-semibold cursor-pointer whitespace-nowrap sm:gap-1.5 sm:text-xs ${
               mode === 'tilt' ? 'bg-amber-400 text-[#082032]' : 'text-sky-100/80'
             } ${!tiltSupported ? 'opacity-40' : ''}`}
           >
-            <Smartphone className="h-4 w-4" />
+            <Smartphone className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
             Pochylenie
           </button>
           <button
@@ -548,12 +634,13 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
               setMode('touch');
               heldDirRef.current = { left: false, right: false };
               controlRef.current = { steer: 0, throttle: 0 };
+              smoothedRef.current = { steer: 0, throttle: autoSail ? 0.72 : 0 };
             }}
-            className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+            className={`flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-2.5 text-[11px] font-semibold cursor-pointer whitespace-nowrap sm:gap-1.5 sm:text-xs ${
               mode === 'touch' ? 'bg-amber-400 text-[#082032]' : 'text-sky-100/80'
             }`}
           >
-            <Hand className="h-4 w-4" />
+            <Hand className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
             Palcem
           </button>
         </div>
@@ -561,20 +648,20 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
         <button
           type="button"
           onClick={() => setAutoSail((v) => !v)}
-          className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+          className={`flex shrink-0 items-center gap-1 rounded-xl border px-2.5 py-2.5 text-[11px] font-semibold cursor-pointer whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-xs ${
             autoSail
               ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
               : 'border-white/15 bg-white/5 text-sky-100/75'
           }`}
           title="Automatyczne płynięcie do przodu"
         >
-          <Wind className="h-4 w-4" />
+          <Wind className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
           Auto-wiatr
         </button>
       </div>
 
       {/* Main Steering Area */}
-      <div className="relative flex flex-1 flex-col items-center justify-center p-4">
+      <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto p-4">
         {snapshot?.phase === 'finished' && myShip && (
           <div className="w-full max-w-sm rounded-2xl border border-amber-300/40 bg-[#0d2e47] p-6 text-center shadow-xl">
             <Trophy className="mx-auto h-12 w-12 text-amber-400" />
@@ -599,9 +686,35 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
                 <div className="font-semibold text-amber-300">{myShip.score}</div>
               </div>
             </div>
-            <p className="mt-4 text-xs text-sky-100/80">
-              Czekaj na kolejny wyścig na dużym ekranie!
-            </p>
+            <div className="mt-5 flex flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={handleNextLevelFromPhone}
+                disabled={!wsConnected}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-400 py-3.5 font-display text-lg font-bold text-[#082032] shadow-lg hover:bg-amber-300 active:scale-[0.99] disabled:opacity-50 cursor-pointer"
+              >
+                Następna plansza
+                <ArrowRight className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleStartFromPhone}
+                disabled={!wsConnected}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/10 py-3 text-sm font-semibold text-white hover:bg-white/15 active:scale-[0.99] disabled:opacity-50 cursor-pointer"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                Powtórz wyścig
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowLevels(true)}
+                disabled={!wsConnected}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 py-2.5 text-sm font-medium text-sky-100 hover:bg-white/10 disabled:opacity-50 cursor-pointer"
+              >
+                <MapIcon className="h-4 w-4 text-sky-300" />
+                Zmień planszę (10)
+              </button>
+            </div>
           </div>
         )}
 
@@ -614,17 +727,17 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
             )}
 
             {/* Big friendly nautical helm wheel responding live to phone tilt */}
-            <div className="relative flex h-56 w-56 items-center justify-center rounded-full border-4 border-amber-300/45 bg-[#061826] shadow-inner">
+            <div className="relative flex h-48 w-48 shrink-0 items-center justify-center rounded-full border-4 border-amber-300/45 bg-[#061826] shadow-inner sm:h-56 sm:w-56">
               <div
-                className="flex h-44 w-44 items-center justify-center rounded-full border-4 transition-transform duration-75"
+                className="flex h-36 w-36 items-center justify-center rounded-full border-4 transition-transform duration-75 sm:h-44 sm:w-44"
                 style={{
                   borderColor: activeColor,
                   transform: `rotate(${steerUi * 55}deg)`,
                 }}
               >
-                <Compass className="h-24 w-24 text-amber-300" />
+                <Compass className="h-20 w-20 text-amber-300 sm:h-24 sm:w-24" />
               </div>
-              <div className="absolute -bottom-3 rounded-lg bg-[#0d2e47] px-3 py-1 font-mono text-xs text-sky-100 tabular-nums border border-white/15">
+              <div className="absolute -bottom-3 rounded-lg border border-white/15 bg-[#0d2e47] px-3 py-1 font-mono text-xs text-sky-100 tabular-nums whitespace-nowrap">
                 {steerUi < -0.15 ? '◄ Lewo' : steerUi > 0.15 ? 'Prawo ►' : 'Prosto'}
               </div>
             </div>
@@ -664,9 +777,9 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
               onPointerMove={handlePadMove}
               onPointerUp={handlePadUp}
               onPointerCancel={handlePadUp}
-              className="relative flex h-64 w-full max-w-sm flex-1 items-center justify-center rounded-3xl border-2 border-dashed border-amber-300/40 bg-[#061826]"
+              className="touch-none relative flex min-h-[160px] w-full max-w-sm flex-1 items-center justify-center overflow-hidden rounded-3xl border-2 border-dashed border-amber-300/40 bg-[#061826]"
             >
-              <div className="pointer-events-none text-center">
+              <div className="pointer-events-none px-4 text-center">
                 <div
                   className="mx-auto flex h-24 w-24 items-center justify-center rounded-full border-4 shadow-xl transition-transform duration-75"
                   style={{
@@ -683,24 +796,36 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
               </div>
             </div>
 
-            {/* Extra big left/right buttons for little kids (multi-touch safe) */}
+            {/* Extra big left/right buttons for little kids (multi-touch & capture safe) */}
             <div className="grid w-full max-w-sm grid-cols-2 gap-3 pb-2">
               <button
                 type="button"
-                onPointerDown={() => setHeldDirection('left', true)}
+                onPointerDown={(e) => {
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // Ignore capture errors
+                  }
+                  setHeldDirection('left', true);
+                }}
                 onPointerUp={() => setHeldDirection('left', false)}
                 onPointerCancel={() => setHeldDirection('left', false)}
-                onPointerLeave={() => setHeldDirection('left', false)}
                 className="touch-none rounded-2xl border border-white/15 bg-white/10 py-5 font-display text-xl font-bold active:bg-amber-400 active:text-[#082032] cursor-pointer"
               >
                 ◄ Lewo
               </button>
               <button
                 type="button"
-                onPointerDown={() => setHeldDirection('right', true)}
+                onPointerDown={(e) => {
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // Ignore capture errors
+                  }
+                  setHeldDirection('right', true);
+                }}
                 onPointerUp={() => setHeldDirection('right', false)}
                 onPointerCancel={() => setHeldDirection('right', false)}
-                onPointerLeave={() => setHeldDirection('right', false)}
                 className="touch-none rounded-2xl border border-white/15 bg-white/10 py-5 font-display text-xl font-bold active:bg-amber-400 active:text-[#082032] cursor-pointer"
               >
                 Prawo ►
@@ -710,10 +835,117 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
         )}
       </div>
 
-      {/* Lobby hint footer */}
+      {/* Lobby controls footer (every player can pick a map & start from their phone!) */}
       {snapshot?.phase === 'lobby' && (
-        <div className="border-t border-white/12 bg-[#061826] px-4 py-3 text-center text-xs text-amber-200">
-          Jesteś na mapie! Wyścig ruszy, gdy ktoś naciśnie Start na głównym ekranie.
+        <div className="flex shrink-0 flex-col items-center gap-2 border-t border-white/12 bg-[#061826] px-3 py-3 sm:flex-row sm:justify-between sm:px-4">
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            <button
+              type="button"
+              onClick={() => setShowLevels(true)}
+              disabled={!wsConnected}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-sm font-semibold text-white hover:bg-white/15 active:scale-[0.99] disabled:opacity-50 cursor-pointer whitespace-nowrap sm:flex-none"
+            >
+              <MapIcon className="h-4 w-4 shrink-0 text-sky-300" />
+              Plansze ({currentLevel.id}/10)
+            </button>
+            <button
+              type="button"
+              onClick={handleStartFromPhone}
+              disabled={!wsConnected}
+              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 py-3 font-display text-base font-bold text-[#082032] shadow-lg hover:bg-amber-300 active:scale-[0.99] disabled:opacity-50 cursor-pointer whitespace-nowrap sm:flex-none"
+            >
+              <Play className="h-4 w-4 shrink-0 fill-current" />
+              Start
+            </button>
+          </div>
+          <span className="hidden text-xs text-amber-200/85 sm:inline truncate">
+            {snapshot.isDailyMode ? 'Wyzwanie dnia' : currentLevel.name}
+          </span>
+        </div>
+      )}
+
+      {/* Mobile level selector sheet */}
+      {showLevels && canChangeLevel && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#04131f]/85 p-3">
+          <div className="relative flex max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-amber-300/30 bg-[#0a253a] p-4 text-white shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setShowLevels(false)}
+              className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-white/80 hover:bg-white/15 cursor-pointer"
+              aria-label="Zamknij wybór plansz"
+            >
+              <X className="h-5 w-5" />
+            </button>
+
+            <div className="mb-3 pr-11">
+              <div className="text-[11px] font-medium text-amber-300">Wybierz trasę dla wszystkich</div>
+              <h2 className="font-display text-xl font-bold">Plansze (10)</h2>
+            </div>
+
+            <div className="touch-pan-y min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
+              <button
+                type="button"
+                onClick={() => handleSelectLevelFromPhone(dailyChallenge.levelId, true)}
+                className={`flex w-full items-center justify-between gap-2 rounded-xl border p-3 text-left cursor-pointer ${
+                  snapshot?.isDailyMode
+                    ? 'border-amber-300 bg-amber-400/20'
+                    : 'border-amber-300/35 bg-amber-400/10 hover:bg-amber-400/15'
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-400 text-[#082032]">
+                    <Calendar className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-medium text-amber-200">
+                      Wyzwanie dnia · +{dailyChallenge.bonusPoints} pkt
+                    </div>
+                    <div className="truncate font-display text-sm font-bold text-white">
+                      {dailyChallenge.title} — {dailyLevel.name}
+                    </div>
+                  </div>
+                </div>
+                {snapshot?.isDailyMode && <Check className="h-4 w-4 shrink-0 text-amber-300" />}
+              </button>
+
+              {LEVELS.map((lvl) => {
+                const isSelected = !snapshot?.isDailyMode && currentLevel.id === lvl.id;
+                return (
+                  <button
+                    key={lvl.id}
+                    type="button"
+                    onClick={() => handleSelectLevelFromPhone(lvl.id, false)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl border p-3 text-left cursor-pointer ${
+                      isSelected
+                        ? 'border-amber-300 bg-white/15'
+                        : 'border-white/12 bg-white/5 hover:bg-white/10'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] text-sky-200/80">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: THEME_SWATCH[lvl.theme] }}
+                        />
+                        <span>
+                          {lvl.id}. {THEME_NAMES[lvl.theme]}
+                        </span>
+                        <span>·</span>
+                        <span>{lvl.difficulty}</span>
+                      </div>
+                      <div className="mt-0.5 truncate font-display text-sm font-bold text-white">
+                        {lvl.name}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2 text-[11px] font-mono text-sky-100/80 tabular-nums">
+                      <span>{lvl.ports.length} porty</span>
+                      {isSelected && <Check className="h-4 w-4 text-amber-300" />}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
     </div>

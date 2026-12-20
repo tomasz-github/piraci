@@ -1,12 +1,14 @@
 import * as THREE from 'three';
 import type {
   BoostDef,
+  BreakwaterDef,
   IslandDef,
   MapTheme,
   PortDef,
   ShipState,
   WhirlpoolDef,
 } from '../../shared/gameTypes';
+import { getIslandContourRadius } from '../../shared/physics';
 import {
   createFoamRingTexture,
   createLeadedWindowTexture,
@@ -52,7 +54,13 @@ export interface ThemeMaterials {
   palmTrunkMat: THREE.MeshStandardMaterial;
   palmLeafMat: THREE.MeshStandardMaterial;
   pineLeafMat: THREE.MeshStandardMaterial;
+  pineLightMat: THREE.MeshStandardMaterial;
+  oakLeafMat: THREE.MeshStandardMaterial;
+  oakLightMat: THREE.MeshStandardMaterial;
   cypressLeafMat: THREE.MeshStandardMaterial;
+  oliveLeafMat: THREE.MeshStandardMaterial;
+  plazaMat: THREE.MeshStandardMaterial;
+  waterDiscMat: THREE.MeshStandardMaterial;
   amphoraMat: THREE.MeshStandardMaterial;
   bougainvilleaMat: THREE.MeshStandardMaterial;
   redStripeMat: THREE.MeshStandardMaterial;
@@ -60,6 +68,8 @@ export interface ThemeMaterials {
   windowMat: THREE.MeshStandardMaterial;
   awningRedMat: THREE.MeshStandardMaterial;
   awningBlueMat: THREE.MeshStandardMaterial;
+  beaconRedMat: THREE.MeshStandardMaterial;
+  beaconGreenMat: THREE.MeshStandardMaterial;
   coralMats: THREE.MeshStandardMaterial[];
   foamTex: THREE.CanvasTexture;
   whirlpoolTex: THREE.CanvasTexture;
@@ -77,7 +87,7 @@ export interface ThemeMaterials {
     cone8: THREE.ConeGeometry;
     rock: THREE.DodecahedronGeometry;
     sphere8: THREE.SphereGeometry;
-    palmFrond: THREE.ConeGeometry;
+    palmFrond: THREE.BufferGeometry;
     pierPost: THREE.CylinderGeometry;
     barrel: THREE.CylinderGeometry;
     amphora: THREE.CylinderGeometry;
@@ -128,9 +138,24 @@ export function createThemeMaterials(theme: MapTheme): ThemeMaterials {
     roughness: 0.5,
   });
   const palmTrunkMat = new THREE.MeshStandardMaterial({ color: 0x8d6338, roughness: 0.92 });
-  const palmLeafMat = new THREE.MeshStandardMaterial({ color: 0x2f8f3e, roughness: 0.78, side: THREE.DoubleSide });
-  const pineLeafMat = new THREE.MeshStandardMaterial({ color: 0x2d5837, roughness: 0.88 });
-  const cypressLeafMat = new THREE.MeshStandardMaterial({ color: 0x2d5e3a, roughness: 0.85 });
+  const palmLeafMat = new THREE.MeshStandardMaterial({ color: 0x2f8f3e, roughness: 0.72, side: THREE.DoubleSide });
+  const pineLeafMat = new THREE.MeshStandardMaterial({ color: 0x265434, roughness: 0.88 });
+  const pineLightMat = new THREE.MeshStandardMaterial({ color: 0x3b7a48, roughness: 0.84 });
+  const oakLeafMat = new THREE.MeshStandardMaterial({ color: 0x3d7d3a, roughness: 0.86 });
+  const oakLightMat = new THREE.MeshStandardMaterial({ color: 0x62a148, roughness: 0.82 });
+  const cypressLeafMat = new THREE.MeshStandardMaterial({ color: 0x285636, roughness: 0.84 });
+  const oliveLeafMat = new THREE.MeshStandardMaterial({ color: 0x73916e, roughness: 0.88 });
+  const plazaMat = new THREE.MeshStandardMaterial({
+    color: theme === 'greek' ? 0xe5dfd0 : theme === 'medieval' ? 0x8e9296 : 0xcfb990,
+    roughness: 0.95,
+  });
+  const waterDiscMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0284c7,
+    emissiveIntensity: 0.25,
+    roughness: 0.15,
+    metalness: 0.2,
+  });
   const amphoraMat = new THREE.MeshStandardMaterial({ color: 0xc26a42, roughness: 0.72 });
   const bougainvilleaMat = new THREE.MeshStandardMaterial({ color: 0xd9468f, roughness: 0.8 });
   const redStripeMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.48, metalness: 0.08 });
@@ -144,6 +169,18 @@ export function createThemeMaterials(theme: MapTheme): ThemeMaterials {
   });
   const awningRedMat = new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.78 });
   const awningBlueMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.78 });
+  const beaconRedMat = new THREE.MeshStandardMaterial({
+    color: 0xfb7185,
+    emissive: 0xe11d48,
+    emissiveIntensity: 1.9,
+    roughness: 0.2,
+  });
+  const beaconGreenMat = new THREE.MeshStandardMaterial({
+    color: 0x34d399,
+    emissive: 0x059669,
+    emissiveIntensity: 1.9,
+    roughness: 0.2,
+  });
   const coralMats = [0xf43f5e, 0xfb923c, 0x2dd4bf, 0xfacc15].map(
     (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.86 }),
   );
@@ -163,9 +200,30 @@ export function createThemeMaterials(theme: MapTheme): ThemeMaterials {
   const buoyRedMat = new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.45 });
   const buoyWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 });
 
-  const palmFrondGeo = new THREE.ConeGeometry(0.45, 2.0, 4);
-  palmFrondGeo.scale(1, 1, 0.22);
-  palmFrondGeo.translate(0, 1.0, 0);
+  // Sculpted arching palm frond ribbon geometry (droops naturally toward tip!)
+  const frondSegs = 6;
+  const frondVerts: number[] = [];
+  const frondIndices: number[] = [];
+  for (let s = 0; s <= frondSegs; s++) {
+    const t = s / frondSegs;
+    const z = t * 2.25;
+    const y = Math.sin(t * Math.PI * 0.82) * 0.42 - t * t * 0.92;
+    const halfW = Math.sin(t * Math.PI) * 0.36 + (s === 0 ? 0.08 : 0);
+    // Slight V-fold ridge along midrib for crisp light catching
+    frondVerts.push(-halfW, y - 0.06 * (1 - Math.abs(t - 0.5)), z);
+    frondVerts.push(0, y + 0.05, z);
+    frondVerts.push(halfW, y - 0.06 * (1 - Math.abs(t - 0.5)), z);
+    if (s < frondSegs) {
+      const b = s * 3;
+      const n = (s + 1) * 3;
+      frondIndices.push(b, n, b + 1, b + 1, n, n + 1);
+      frondIndices.push(b + 1, n + 1, b + 2, b + 2, n + 1, n + 2);
+    }
+  }
+  const palmFrondGeo = new THREE.BufferGeometry();
+  palmFrondGeo.setAttribute('position', new THREE.Float32BufferAttribute(frondVerts, 3));
+  palmFrondGeo.setIndex(frondIndices);
+  palmFrondGeo.computeVertexNormals();
 
   const geos = {
     box: new THREE.BoxGeometry(1, 1, 1),
@@ -199,7 +257,13 @@ export function createThemeMaterials(theme: MapTheme): ThemeMaterials {
     palmTrunkMat,
     palmLeafMat,
     pineLeafMat,
+    pineLightMat,
+    oakLeafMat,
+    oakLightMat,
     cypressLeafMat,
+    oliveLeafMat,
+    plazaMat,
+    waterDiscMat,
     amphoraMat,
     bougainvilleaMat,
     redStripeMat,
@@ -207,6 +271,8 @@ export function createThemeMaterials(theme: MapTheme): ThemeMaterials {
     windowMat,
     awningRedMat,
     awningBlueMat,
+    beaconRedMat,
+    beaconGreenMat,
     ...coralMats,
     shoalMat,
     beamMat,
@@ -249,7 +315,13 @@ export function createThemeMaterials(theme: MapTheme): ThemeMaterials {
     palmTrunkMat,
     palmLeafMat,
     pineLeafMat,
+    pineLightMat,
+    oakLeafMat,
+    oakLightMat,
     cypressLeafMat,
+    oliveLeafMat,
+    plazaMat,
+    waterDiscMat,
     amphoraMat,
     bougainvilleaMat,
     redStripeMat,
@@ -257,6 +329,8 @@ export function createThemeMaterials(theme: MapTheme): ThemeMaterials {
     windowMat,
     awningRedMat,
     awningBlueMat,
+    beaconRedMat,
+    beaconGreenMat,
     coralMats,
     foamTex,
     whirlpoolTex,
@@ -675,50 +749,119 @@ export function buildShipRig(player: ShipState, totalPorts: number): ShipRig {
 
 function buildPalmTree(rng: () => number, mats: ThemeMaterials): THREE.Group {
   const g = new THREE.Group();
-  const h = 2.6 + rng() * 1.4;
-  const lean = (rng() - 0.5) * 0.45;
+  const h = 2.8 + rng() * 1.4;
+  const leanX = (rng() - 0.5) * 0.7;
+  const leanZ = (rng() - 0.5) * 0.7;
   const curve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(lean * 0.6, h * 0.5, lean * 0.3),
-    new THREE.Vector3(lean * 1.3, h, lean * 0.6),
+    new THREE.Vector3(leanX * 0.35, h * 0.35, leanZ * 0.35),
+    new THREE.Vector3(leanX * 0.85, h * 0.72, leanZ * 0.85),
+    new THREE.Vector3(leanX * 1.25, h, leanZ * 1.25),
   ]);
-  const trunk = new THREE.Mesh(new THREE.TubeGeometry(curve, 6, 0.16, 5, false), mats.palmTrunkMat);
+  const trunk = new THREE.Mesh(new THREE.TubeGeometry(curve, 8, 0.16, 6, false), mats.palmTrunkMat);
   trunk.castShadow = true;
   g.add(trunk);
 
+  // Subtle bark collar rings along the palm trunk
+  for (let r = 1; r <= 5; r++) {
+    const t = r / 6;
+    const pt = curve.getPoint(t);
+    const ring = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
+    const rad = 0.38 - t * 0.08;
+    ring.scale.set(rad, 0.1, rad);
+    ring.position.copy(pt);
+    g.add(ring);
+  }
+
+  // Lush ground fern rosette at base
+  for (let f = 0; f < 4; f++) {
+    const leaf = new THREE.Mesh(mats.geos.palmFrond, mats.oakLightMat);
+    leaf.scale.set(0.55, 0.5, 0.36);
+    leaf.position.y = 0.14;
+    leaf.rotation.y = (f * Math.PI) / 2 + rng() * 0.4;
+    leaf.rotation.x = -0.25;
+    g.add(leaf);
+  }
+
   const crown = new THREE.Group();
-  crown.position.set(lean * 1.3, h, lean * 0.6);
-  for (let i = 0; i < 6; i++) {
-    const a = (i * Math.PI * 2) / 6 + rng() * 0.3;
-    const frond = new THREE.Mesh(mats.geos.palmFrond, mats.palmLeafMat);
+  crown.position.set(leanX * 1.25, h, leanZ * 1.25);
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI * 2) / 8 + (rng() - 0.5) * 0.25;
+    const frond = new THREE.Mesh(mats.geos.palmFrond, i % 2 === 0 ? mats.palmLeafMat : mats.oakLightMat);
     frond.rotation.y = a;
-    frond.rotation.x = Math.PI * 0.6 + (rng() - 0.5) * 0.18;
+    frond.rotation.x = (i < 4 ? -0.18 : 0.14) + (rng() - 0.5) * 0.14;
+    frond.scale.setScalar(i < 4 ? 0.92 : 1.08);
     crown.add(frond);
   }
-  g.add(crown);
-  for (let c = 0; c < 3; c++) {
+  for (let c = 0; c < 4; c++) {
     const nut = new THREE.Mesh(mats.geos.sphere8, mats.darkWoodMat);
     nut.scale.setScalar(0.28);
-    nut.position.set(Math.cos(c * 2.1) * 0.2, -0.1, Math.sin(c * 2.1) * 0.2);
+    const ca = (c * Math.PI) / 2 + 0.4;
+    nut.position.set(Math.cos(ca) * 0.22, -0.12, Math.sin(ca) * 0.22);
     crown.add(nut);
   }
+  g.add(crown);
   return g;
 }
 
 function buildPineTree(rng: () => number, mats: ThemeMaterials): THREE.Group {
   const g = new THREE.Group();
-  const scale = 0.85 + rng() * 0.45;
+  const scale = 0.85 + rng() * 0.42;
   const trunk = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
-  trunk.scale.set(0.32, 1.0, 0.32);
-  trunk.position.y = 0.5;
+  trunk.scale.set(0.36, 1.35, 0.36);
+  trunk.position.y = 0.65;
+  trunk.castShadow = true;
   g.add(trunk);
 
-  for (let i = 0; i < 3; i++) {
-    const cone = new THREE.Mesh(mats.geos.cone8, mats.pineLeafMat);
-    cone.scale.set(2.2 - i * 0.48, 1.5 - i * 0.15, 2.2 - i * 0.48);
-    cone.position.y = 1.2 + i * 0.85;
-    cone.castShadow = i === 0;
+  // 5 layered scalloped pine bough tiers transitioning darker to sunlit green
+  for (let i = 0; i < 5; i++) {
+    const t = i / 4;
+    const mat = i >= 3 ? mats.pineLightMat : mats.pineLeafMat;
+    const cone = new THREE.Mesh(mats.geos.cone8, mat);
+    const rad = 2.45 - t * 1.45;
+    cone.scale.set(rad, 1.18 - t * 0.18, rad);
+    cone.position.y = 1.18 + i * 0.62;
+    cone.rotation.y = i * 0.4 + rng() * 0.3;
+    cone.castShadow = i <= 1;
     g.add(cone);
+  }
+  g.scale.setScalar(scale);
+  return g;
+}
+
+function buildOakTree(rng: () => number, mats: ThemeMaterials): THREE.Group {
+  const g = new THREE.Group();
+  const scale = 0.82 + rng() * 0.36;
+  const trunk = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
+  trunk.scale.set(0.42, 1.55, 0.42);
+  trunk.position.y = 0.78;
+  trunk.castShadow = true;
+  g.add(trunk);
+
+  // 2 forked limbs
+  [-1, 1].forEach((side) => {
+    const limb = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
+    limb.scale.set(0.18, 0.9, 0.18);
+    limb.position.set(side * 0.35, 1.48, (rng() - 0.5) * 0.25);
+    limb.rotation.z = -side * 0.55;
+    g.add(limb);
+  });
+
+  // Rich multi-puff canopy with sunlit upper crowns
+  const puffs: Array<[number, number, number, number, boolean]> = [
+    [0, 2.38, 0, 1.45, true],
+    [-0.65, 2.02, 0.35, 1.15, false],
+    [0.65, 2.05, -0.32, 1.18, false],
+    [0.2, 2.15, 0.68, 1.05, true],
+    [-0.25, 2.1, -0.64, 1.02, false],
+  ];
+  for (const [px, py, pz, sc, bright] of puffs) {
+    const puff = new THREE.Mesh(mats.geos.rock, bright ? mats.oakLightMat : mats.oakLeafMat);
+    puff.scale.set(sc * 0.92, sc * 0.72, sc * 0.92);
+    puff.position.set(px, py, pz);
+    puff.rotation.set(rng(), rng(), rng());
+    puff.castShadow = py > 2.2;
+    g.add(puff);
   }
   g.scale.setScalar(scale);
   return g;
@@ -728,16 +871,175 @@ function buildCypressTree(rng: () => number, mats: ThemeMaterials): THREE.Group 
   const g = new THREE.Group();
   const h = 2.6 + rng() * 1.1;
   const trunk = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
-  trunk.scale.set(0.22, 0.6, 0.22);
-  trunk.position.y = 0.3;
+  trunk.scale.set(0.24, 0.65, 0.24);
+  trunk.position.y = 0.32;
   g.add(trunk);
 
-  const foliage = new THREE.Mesh(mats.geos.cone8, mats.cypressLeafMat);
-  foliage.scale.set(0.92, h, 0.9);
-  foliage.position.y = 0.5 + h * 0.5;
-  foliage.castShadow = true;
-  g.add(foliage);
+  // Stacked tapered Mediterranean cypress silhouette
+  for (let i = 0; i < 3; i++) {
+    const cone = new THREE.Mesh(mats.geos.cone8, i === 2 ? mats.pineLightMat : mats.cypressLeafMat);
+    const rad = 1.02 - i * 0.22;
+    cone.scale.set(rad, h * (0.58 - i * 0.08), rad);
+    cone.position.y = 0.78 + i * (h * 0.26);
+    cone.rotation.y = i * 0.6;
+    cone.castShadow = i === 0;
+    g.add(cone);
+  }
   return g;
+}
+
+function buildOliveTree(rng: () => number, mats: ThemeMaterials): THREE.Group {
+  const g = new THREE.Group();
+  const trunk = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
+  trunk.scale.set(0.32, 1.3, 0.32);
+  trunk.position.y = 0.6;
+  trunk.rotation.z = (rng() - 0.5) * 0.35;
+  trunk.castShadow = true;
+  g.add(trunk);
+
+  const puffs: Array<[number, number, number, number]> = [
+    [0, 1.65, 0, 1.25],
+    [-0.55, 1.45, 0.32, 0.92],
+    [0.58, 1.5, -0.22, 0.95],
+    [0.12, 1.52, 0.55, 0.85],
+  ];
+  for (const [px, py, pz, sc] of puffs) {
+    const p = new THREE.Mesh(mats.geos.rock, mats.oliveLeafMat);
+    p.scale.set(sc * 0.9, sc * 0.6, sc * 0.9);
+    p.position.set(px, py, pz);
+    p.rotation.set(rng(), rng(), rng());
+    g.add(p);
+  }
+  return g;
+}
+
+function buildMarketStall(mats: ThemeMaterials, red: boolean): THREE.Group {
+  const g = new THREE.Group();
+  const counter = new THREE.Mesh(mats.geos.box, mats.woodDeckMat);
+  counter.scale.set(1.15, 0.42, 0.58);
+  counter.position.y = 0.21;
+  g.add(counter);
+  [-0.5, 0.5].forEach((px) => {
+    const post = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
+    post.scale.set(0.08, 0.95, 0.08);
+    post.position.set(px, 0.48, 0.22);
+    g.add(post);
+  });
+  const roof = new THREE.Mesh(mats.geos.box, red ? mats.awningRedMat : mats.awningBlueMat);
+  roof.scale.set(1.3, 0.08, 0.85);
+  roof.position.set(0, 0.98, 0.06);
+  roof.rotation.x = 0.22;
+  g.add(roof);
+  return g;
+}
+
+function buildTownFountain(mats: ThemeMaterials): THREE.Group {
+  const g = new THREE.Group();
+  const basin = new THREE.Mesh(mats.geos.cyl10, mats.stoneMat);
+  basin.scale.set(1.45, 0.26, 1.45);
+  basin.position.y = 0.13;
+  g.add(basin);
+  const water = new THREE.Mesh(mats.geos.cyl10, mats.waterDiscMat);
+  water.scale.set(1.16, 0.12, 1.16);
+  water.position.y = 0.24;
+  g.add(water);
+  const spout = new THREE.Mesh(mats.geos.cyl8, mats.marbleMat);
+  spout.scale.set(0.24, 0.65, 0.24);
+  spout.position.y = 0.44;
+  g.add(spout);
+  return g;
+}
+
+function buildClockTower(mats: ThemeMaterials): THREE.Group {
+  const g = new THREE.Group();
+  const base = new THREE.Mesh(mats.geos.box, mats.stoneMat);
+  base.scale.set(1.25, 2.9, 1.25);
+  base.position.y = 1.45;
+  base.castShadow = true;
+  g.add(base);
+  const clockFace = new THREE.Mesh(mats.geos.cyl10, mats.goldMat);
+  clockFace.scale.set(0.55, 0.08, 0.55);
+  clockFace.rotation.x = Math.PI / 2;
+  clockFace.position.set(0, 2.35, 0.66);
+  g.add(clockFace);
+  const spire = new THREE.Mesh(mats.geos.cone8, mats.roofRedMat);
+  spire.scale.set(1.7, 1.35, 1.7);
+  spire.position.y = 3.56;
+  spire.castShadow = true;
+  g.add(spire);
+  return g;
+}
+
+function buildMiniTown(
+  island: IslandDef,
+  theme: MapTheme,
+  mats: ThemeMaterials,
+  surfaceY: number,
+  rng: () => number,
+  skipCenterLandmark: boolean,
+): THREE.Group {
+  const town = new THREE.Group();
+
+  // Cobblestone town square plaza
+  const plazaR = Math.min(island.radius * 0.42, 3.0);
+  const plaza = new THREE.Mesh(mats.geos.cyl10, mats.plazaMat);
+  plaza.scale.set(plazaR * 2, 0.1, plazaR * 2);
+  plaza.position.y = surfaceY + 0.04;
+  plaza.receiveShadow = true;
+  town.add(plaza);
+
+  if (!skipCenterLandmark) {
+    if (theme === 'medieval') {
+      const f = buildTownFountain(mats);
+      f.position.set(0, surfaceY + 0.08, 0);
+      town.add(f);
+    } else if (theme === 'greek') {
+      const f = buildTownFountain(mats);
+      f.position.set(0, surfaceY + 0.08, 0);
+      town.add(f);
+    } else {
+      const fire = buildCampfire(mats);
+      fire.position.set(0, surfaceY + 0.08, 0);
+      town.add(fire);
+    }
+  }
+
+  // Ring of charming town buildings fitted strictly inside the island contour!
+  const buildingCount = island.radius >= 7.0 ? 5 : 4;
+  for (let i = 0; i < buildingCount; i++) {
+    const a = (i * Math.PI * 2) / buildingCount + rng() * 0.25;
+    const contourR = getIslandContourRadius(a, island);
+    const dist = Math.min(contourR * 0.48, Math.max(2.35, plazaR * 0.96));
+    const bx = Math.cos(a) * dist;
+    const bz = Math.sin(a) * dist;
+
+    let prop: THREE.Group;
+    if (i === 0 && !skipCenterLandmark && theme === 'medieval') {
+      prop = buildClockTower(mats);
+    } else if (i === buildingCount - 1) {
+      prop = buildMarketStall(mats, i % 2 === 0);
+    } else if (theme === 'tropical') {
+      prop = buildTropicalHut(mats);
+      prop.scale.setScalar(0.68 + rng() * 0.22);
+    } else if (theme === 'medieval') {
+      prop = buildMedievalHouse(mats);
+      prop.scale.setScalar(0.72 + rng() * 0.22);
+      // Chimney accent
+      const chim = new THREE.Mesh(mats.geos.box, mats.stoneMat);
+      chim.scale.set(0.24, 0.72, 0.24);
+      chim.position.set(0.55, 2.15, -0.25);
+      prop.add(chim);
+    } else {
+      prop = buildGreekHouse(mats, i === 0 && !skipCenterLandmark);
+      prop.scale.setScalar(0.72 + rng() * 0.2);
+    }
+
+    prop.position.set(bx, surfaceY, bz);
+    prop.rotation.y = Math.atan2(-bx, -bz) + (rng() - 0.5) * 0.35;
+    town.add(prop);
+  }
+
+  return town;
 }
 
 function buildTropicalHut(mats: ThemeMaterials): THREE.Group {
@@ -1120,28 +1422,73 @@ export function buildIslandMesh(
   const blades: THREE.Group[] = [];
   const banners: THREE.Mesh[] = [];
 
-  const shoal = new THREE.Mesh(new THREE.CircleGeometry(island.radius * 1.48, 24), mats.shoalMat);
+  // Contour-matched shoal water glow (CircleGeometry rotated -PI/2 around X: worldAngle = atan2(-y, x))
+  const shoalGeo = new THREE.CircleGeometry(island.radius * 1.4, 28);
+  const posS = shoalGeo.attributes.position;
+  for (let i = 0; i < posS.count; i++) {
+    const sx = posS.getX(i);
+    const sy = posS.getY(i);
+    const dist = Math.hypot(sx, sy);
+    if (dist < 0.001) continue;
+    const worldAngle = Math.atan2(-sy, sx);
+    const factor = getIslandContourRadius(worldAngle, island) / island.radius;
+    posS.setX(i, sx * factor);
+    posS.setY(i, sy * factor);
+  }
+  shoalGeo.computeVertexNormals();
+  const shoal = new THREE.Mesh(shoalGeo, mats.shoalMat);
   shoal.rotation.x = -Math.PI / 2;
   shoal.position.y = -0.18;
   group.add(shoal);
 
+  // Contour-matched animated shoreline foam band
+  const foamShape = new THREE.Shape();
+  const foamSteps = 32;
+  for (let s = 0; s <= foamSteps; s++) {
+    const a = (s / foamSteps) * Math.PI * 2;
+    const r = getIslandContourRadius(a, island) * 1.15;
+    const fx = Math.cos(a) * r;
+    const fy = -Math.sin(a) * r;
+    if (s === 0) foamShape.moveTo(fx, fy);
+    else foamShape.lineTo(fx, fy);
+  }
+  const holePath = new THREE.Path();
+  for (let s = 0; s <= foamSteps; s++) {
+    const a = (s / foamSteps) * Math.PI * 2;
+    const r = getIslandContourRadius(a, island) * 0.94;
+    const hx = Math.cos(a) * r;
+    const hy = -Math.sin(a) * r;
+    if (s === 0) holePath.moveTo(hx, hy);
+    else holePath.lineTo(hx, hy);
+  }
+  foamShape.holes.push(holePath);
+  const foamGeo = new THREE.ShapeGeometry(foamShape);
   const foamRing = new THREE.Mesh(
-    new THREE.PlaneGeometry(island.radius * 2.55, island.radius * 2.55),
-    new THREE.MeshBasicMaterial({ map: mats.foamTex, transparent: true, opacity: 0.72, depthWrite: false }),
+    foamGeo,
+    new THREE.MeshBasicMaterial({
+      color: 0xe6faff,
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
   );
   foamRing.rotation.x = -Math.PI / 2;
-  foamRing.position.y = 0.06;
+  foamRing.position.y = 0.08;
   group.add(foamRing);
 
-  const beachGeo = new THREE.CylinderGeometry(island.radius * 0.88, island.radius * 1.06, 1.1, 14);
+  // Beach skirt strictly sculpted along getIslandContourRadius (matches server collision!)
+  const beachGeo = new THREE.CylinderGeometry(island.radius * 0.9, island.radius * 1.04, 1.15, 28);
   const posB = beachGeo.attributes.position;
   for (let i = 0; i < posB.count; i++) {
     const x = posB.getX(i);
     const z = posB.getZ(i);
+    const dist = Math.hypot(x, z);
+    if (dist < 0.001) continue;
     const angle = Math.atan2(z, x);
-    const wobble = 1 + Math.sin(angle * 3 + island.shapeSeed) * 0.06 + Math.cos(angle * 5 - island.shapeSeed) * 0.04;
-    posB.setX(i, x * wobble);
-    posB.setZ(i, z * wobble);
+    const factor = getIslandContourRadius(angle, island) / island.radius;
+    posB.setX(i, x * factor);
+    posB.setZ(i, z * factor);
   }
   beachGeo.computeVertexNormals();
   const beach = new THREE.Mesh(beachGeo, mats.sandMat);
@@ -1149,9 +1496,21 @@ export function buildIslandMesh(
   beach.receiveShadow = true;
   group.add(beach);
 
-  const grassH = 1.4 + island.height * 0.28;
-  const grassTopR = island.radius * 0.68;
-  const grassGeo = new THREE.CylinderGeometry(grassTopR, island.radius * 0.82, grassH, 12);
+  // Sculpted grass plateau following the same island shape
+  const grassH = 1.5 + island.height * 0.3;
+  const grassGeo = new THREE.CylinderGeometry(island.radius * 0.72, island.radius * 0.85, grassH, 28);
+  const posG = grassGeo.attributes.position;
+  for (let i = 0; i < posG.count; i++) {
+    const x = posG.getX(i);
+    const z = posG.getZ(i);
+    const dist = Math.hypot(x, z);
+    if (dist < 0.001) continue;
+    const angle = Math.atan2(z, x);
+    const factor = getIslandContourRadius(angle, island) / island.radius;
+    posG.setX(i, x * factor);
+    posG.setZ(i, z * factor);
+  }
+  grassGeo.computeVertexNormals();
   const grass = new THREE.Mesh(grassGeo, mats.grassMat);
   grass.position.y = 0.5 + grassH * 0.5;
   grass.receiveShadow = true;
@@ -1159,42 +1518,40 @@ export function buildIslandMesh(
 
   const surfaceY = 0.5 + grassH;
 
-  // Pooled boulders (skip shadow casting for small shore rocks)
-  for (let i = 0; i < 4; i++) {
-    const a = rng() * Math.PI * 2;
-    const dist = island.radius * (0.76 + rng() * 0.16);
+  // Contour-fitted shoreline boulders
+  for (let i = 0; i < 6; i++) {
+    const a = (i * Math.PI * 2) / 6 + rng() * 0.5;
+    const dist = getIslandContourRadius(a, island) * (0.78 + rng() * 0.14);
     const rock = new THREE.Mesh(mats.geos.rock, mats.rockMat);
-    const sc = 0.8 + rng() * 0.65;
+    const sc = 0.75 + rng() * 0.65;
     rock.scale.set(sc, sc * 0.72, sc);
-    rock.position.set(Math.cos(a) * dist, 0.52, Math.sin(a) * dist);
+    rock.position.set(Math.cos(a) * dist, 0.54, Math.sin(a) * dist);
     rock.rotation.set(rng(), rng(), rng());
     group.add(rock);
   }
 
   // Theme shoreline micro-details (pooled!)
   if (theme === 'tropical') {
-    for (let c = 0; c < 4; c++) {
+    for (let c = 0; c < 5; c++) {
       const ca = rng() * Math.PI * 2;
-      const cd = island.radius * (1.1 + rng() * 0.25);
+      const cd = getIslandContourRadius(ca, island) * (1.08 + rng() * 0.2);
       const coral = new THREE.Mesh(mats.geos.rock, mats.coralMats[c % mats.coralMats.length]);
-      coral.scale.set(0.5, 0.28, 0.5);
-      coral.position.set(Math.cos(ca) * cd, -0.05, Math.sin(ca) * cd);
+      coral.scale.set(0.52, 0.28, 0.52);
+      coral.position.set(Math.cos(ca) * cd, -0.04, Math.sin(ca) * cd);
       group.add(coral);
     }
-    const fire = buildCampfire(mats);
-    fire.position.set(-island.radius * 0.34, surfaceY, island.radius * 0.26);
-    group.add(fire);
   } else if (theme === 'greek') {
     for (let aIdx = 0; aIdx < 3; aIdx++) {
       const aa = rng() * Math.PI * 2;
-      const ad = island.radius * 0.58;
+      const ad = getIslandContourRadius(aa, island) * 0.58;
       const amphora = new THREE.Mesh(mats.geos.amphora, mats.amphoraMat);
       amphora.position.set(Math.cos(aa) * ad, surfaceY + 0.25, Math.sin(aa) * ad);
       group.add(amphora);
     }
   }
 
-  if (island.radius >= 5.5) {
+  // Docked rowboat fitted outside organic shoreline
+  if (island.radius >= 6.0) {
     const rb = new THREE.Group();
     const rbHull = new THREE.Mesh(mats.geos.box, mats.woodDeckMat);
     rbHull.scale.set(0.75, 0.28, 1.55);
@@ -1204,59 +1561,63 @@ export function buildIslandMesh(
     rbSeat.position.y = 0.28;
     rb.add(rbHull, rbSeat);
     const ba = rng() * Math.PI * 2;
-    const bd = island.radius + 1.15;
+    const bd = getIslandContourRadius(ba, island) + 1.05;
     rb.position.set(Math.cos(ba) * bd, 0.05, Math.sin(ba) * bd);
     rb.rotation.y = ba + Math.PI / 2;
     group.add(rb);
   }
+
+  // Primary landmarks + charming mini-towns!
+  const hasMiniTown =
+    island.variant === 'village' ||
+    island.variant === 'castle' ||
+    island.variant === 'temple' ||
+    (island.variant === 'lighthouse' && island.radius >= 6.8) ||
+    (island.variant === 'palm' && island.radius >= 6.8);
 
   if (island.variant === 'lighthouse') {
     const lh = buildLighthouseTower(theme, mats);
     lh.group.position.set(0, surfaceY, 0);
     group.add(lh.group);
     beams.push(lh.beam);
+    if (hasMiniTown) {
+      group.add(buildMiniTown(island, theme, mats, surfaceY, rng, true));
+    }
   } else if (theme === 'tropical') {
-    if (island.variant === 'village') {
-      const hut1 = buildTropicalHut(mats);
-      hut1.position.set(-1.1, surfaceY, -0.6);
-      hut1.rotation.y = 0.4;
-      group.add(hut1);
-      const hut2 = buildTropicalHut(mats);
-      hut2.scale.setScalar(0.8);
-      hut2.position.set(1.4, surfaceY, 0.8);
-      hut2.rotation.y = -0.7;
-      group.add(hut2);
+    if (hasMiniTown) {
+      group.add(buildMiniTown(island, theme, mats, surfaceY, rng, false));
     }
     if (island.variant === 'rock') {
       const peak = new THREE.Mesh(mats.geos.rock, mats.rockMat);
-      peak.scale.set(island.radius * 0.68, island.radius * 0.78, island.radius * 0.68);
+      peak.scale.set(island.radius * 0.62, island.radius * 0.72, island.radius * 0.62);
       peak.position.set(0, surfaceY + 0.65, 0);
       peak.castShadow = true;
       group.add(peak);
     }
+    const chestAngle = rng() * Math.PI * 2;
+    const chestD = getIslandContourRadius(chestAngle, island) * 0.56;
     const chest = buildTreasureChest(mats);
-    chest.position.set(island.radius * 0.35, surfaceY, -island.radius * 0.25);
+    chest.position.set(Math.cos(chestAngle) * chestD, surfaceY, Math.sin(chestAngle) * chestD);
     chest.rotation.y = rng() * Math.PI * 2;
     group.add(chest);
   } else if (theme === 'medieval') {
     if (island.variant === 'castle') {
       const castle = buildMedievalCastle(mats);
       castle.group.position.set(0, surfaceY, 0);
+      castle.group.scale.setScalar(0.9);
       group.add(castle.group);
       if (castle.banner) banners.push(castle.banner);
+      group.add(buildMiniTown(island, theme, mats, surfaceY, rng, true));
     } else if (island.variant === 'village') {
       const wm = buildWindmill(mats);
-      wm.group.position.set(-1.1, surfaceY, -0.4);
+      wm.group.position.set(0, surfaceY, 0);
       wm.group.rotation.y = rng() * Math.PI;
       group.add(wm.group);
       blades.push(wm.blades);
-      const h1 = buildMedievalHouse(mats);
-      h1.position.set(1.4, surfaceY, 0.9);
-      h1.rotation.y = rng() * Math.PI;
-      group.add(h1);
+      group.add(buildMiniTown(island, theme, mats, surfaceY, rng, true));
     } else {
       const rock = new THREE.Mesh(mats.geos.rock, mats.rockMat);
-      rock.scale.set(island.radius * 0.68, island.radius * 0.88, island.radius * 0.68);
+      rock.scale.set(island.radius * 0.62, island.radius * 0.85, island.radius * 0.62);
       rock.position.set(0, surfaceY + 0.9, 0);
       rock.castShadow = true;
       group.add(rock);
@@ -1265,48 +1626,112 @@ export function buildIslandMesh(
     if (island.variant === 'temple') {
       const temple = buildGreekTemple(mats);
       temple.position.set(0, surfaceY, 0);
+      temple.scale.setScalar(0.86);
       temple.rotation.y = rng() * 0.8 - 0.4;
       group.add(temple);
+      group.add(buildMiniTown(island, theme, mats, surfaceY, rng, true));
     } else if (island.variant === 'village') {
-      const h1 = buildGreekHouse(mats, true);
-      h1.position.set(-1.1, surfaceY, -0.5);
-      h1.rotation.y = 0.2;
-      group.add(h1);
-      const h2 = buildGreekHouse(mats, false);
-      h2.scale.setScalar(0.84);
-      h2.position.set(1.45, surfaceY, 0.7);
-      h2.rotation.y = -0.5;
-      group.add(h2);
-      const h3 = buildGreekHouse(mats, false);
-      h3.scale.setScalar(0.7);
-      h3.position.set(0.3, surfaceY, -1.65);
-      group.add(h3);
+      group.add(buildMiniTown(island, theme, mats, surfaceY, rng, false));
     } else {
-      for (let c = 0; c < 4; c++) {
-        const a = (c * Math.PI) / 2;
-        const h = 1.4 + rng() * 1.4;
+      for (let c = 0; c < 5; c++) {
+        const a = (c * Math.PI * 2) / 5;
+        const h = 1.4 + rng() * 1.6;
         const col = new THREE.Mesh(mats.geos.cyl10, mats.marbleMat);
-        col.scale.set(0.5, h, 0.5);
-        col.position.set(Math.cos(a) * 1.4, surfaceY + h * 0.5, Math.sin(a) * 1.4);
+        col.scale.set(0.48, h, 0.48);
+        col.position.set(Math.cos(a) * 1.6, surfaceY + h * 0.5, Math.sin(a) * 1.6);
         col.castShadow = true;
         group.add(col);
       }
     }
   }
 
-  const treeCount = island.variant === 'rock' ? 2 : island.variant === 'castle' ? 3 : 5;
+  // Lush groves of detailed theme trees positioned strictly along the organic rim
+  const treeCount = island.variant === 'rock' ? 3 : island.radius >= 7.0 ? 8 : 6;
   for (let i = 0; i < treeCount; i++) {
-    const a = (i * Math.PI * 2) / treeCount + rng() * 0.6;
-    const dist = island.radius * (0.48 + rng() * 0.14);
+    const a = (i * Math.PI * 2) / treeCount + rng() * 0.42;
+    const dist = getIslandContourRadius(a, island) * (0.56 + rng() * 0.14);
     let tree: THREE.Group;
     if (theme === 'tropical') tree = buildPalmTree(rng, mats);
-    else if (theme === 'medieval') tree = buildPineTree(rng, mats);
-    else tree = buildCypressTree(rng, mats);
-    tree.position.set(Math.cos(a) * dist, surfaceY - 0.12, Math.sin(a) * dist);
+    else if (theme === 'medieval') tree = i % 2 === 0 ? buildPineTree(rng, mats) : buildOakTree(rng, mats);
+    else tree = i % 2 === 0 ? buildCypressTree(rng, mats) : buildOliveTree(rng, mats);
+    tree.position.set(Math.cos(a) * dist, surfaceY - 0.14, Math.sin(a) * dist);
     group.add(tree);
   }
 
   return { group, anim: { beams, blades, banners, foamRing, foamPhase: rng() * Math.PI * 2 } };
+}
+
+// ---------------------------------------------------------------------------
+// Stone Harbor Breakwater Jetty (with armor boulders & channel beacon!)
+// ---------------------------------------------------------------------------
+
+export function buildBreakwaterMesh(bw: BreakwaterDef, mats: ThemeMaterials): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(bw.x, 0, bw.z);
+  g.rotation.y = bw.angle;
+
+  // Sloped stone rubble base
+  const base = new THREE.Mesh(mats.geos.box, mats.rockMat);
+  base.scale.set(bw.width + 0.55, 0.72, bw.length + 0.4);
+  base.position.y = 0.08;
+  base.receiveShadow = true;
+  g.add(base);
+
+  // Dressed stone promenade deck cap
+  const cap = new THREE.Mesh(mats.geos.box, mats.stoneMat);
+  cap.scale.set(bw.width, 0.62, bw.length);
+  cap.position.y = 0.58;
+  cap.castShadow = true;
+  cap.receiveShadow = true;
+  g.add(cap);
+
+  // Raised stone parapet wall along the outer side
+  const parapet = new THREE.Mesh(mats.geos.box, mats.plazaMat);
+  parapet.scale.set(0.32, 0.34, bw.length * 0.92);
+  parapet.position.set(0, 1.02, 0);
+  g.add(parapet);
+
+  // Protective armor boulders along jetty flanks
+  const boulderSteps = Math.max(2, Math.floor(bw.length / 1.9));
+  for (let i = 0; i < boulderSteps; i++) {
+    const t = -bw.length * 0.44 + (i / Math.max(1, boulderSteps - 1)) * bw.length * 0.88;
+    [-1, 1].forEach((side) => {
+      const rock = new THREE.Mesh(mats.geos.rock, mats.rockMat);
+      const sc = 0.65 + ((i * 7 + (side > 0 ? 3 : 1)) % 4) * 0.14;
+      rock.scale.set(sc, sc * 0.65, sc);
+      rock.position.set(side * (bw.width * 0.58), 0.2, t);
+      rock.rotation.set(i * 0.8, side * 1.1, 0);
+      g.add(rock);
+    });
+  }
+
+  // Harbor entrance beacon light tower on seaward tip (+Z end)
+  const tipZ = bw.length * 0.5 - 0.55;
+  const beaconMat = bw.beaconColor === 'green' ? mats.beaconGreenMat : mats.beaconRedMat;
+  const post = new THREE.Mesh(mats.geos.cyl8, mats.ironMat);
+  post.scale.set(0.28, 1.6, 0.28);
+  post.position.set(0, 1.5, tipZ);
+  g.add(post);
+
+  const lamp = new THREE.Mesh(mats.geos.sphere8, beaconMat);
+  lamp.scale.setScalar(0.56);
+  lamp.position.set(0, 2.48, tipZ);
+  g.add(lamp);
+
+  const capHat = new THREE.Mesh(mats.geos.cone8, mats.ironMat);
+  capHat.scale.set(0.62, 0.35, 0.62);
+  capHat.position.set(0, 2.86, tipZ);
+  g.add(capHat);
+
+  // Subtle wooden mooring bollards along breakwater
+  [-bw.length * 0.3, 0].forEach((bz) => {
+    const bollard = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
+    bollard.scale.set(0.22, 0.38, 0.22);
+    bollard.position.set(bw.width * 0.32, 1.04, bz);
+    g.add(bollard);
+  });
+
+  return g;
 }
 
 // ---------------------------------------------------------------------------

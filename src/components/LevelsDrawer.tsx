@@ -48,8 +48,8 @@ export function LevelsDrawer({
   const dailyLevel = LEVELS.find((l) => l.id === dailyChallenge.levelId) ?? LEVELS[0];
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#04131f]/78 p-4">
-      <div className="relative flex max-h-[88vh] w-full max-w-4xl flex-col rounded-2xl border border-amber-300/25 bg-[#0a253a] p-6 text-white shadow-2xl">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#04131f]/78 p-3 sm:p-4">
+      <div className="relative flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-amber-300/25 bg-[#0a253a] p-5 sm:p-6 text-white shadow-2xl">
         <button
           type="button"
           onClick={onClose}
@@ -59,9 +59,9 @@ export function LevelsDrawer({
           <X className="h-5 w-5" />
         </button>
 
-        <div className="mb-4">
+        <div className="mb-4 pr-12">
           <p className="text-xs font-medium text-amber-300">Stałe, ręcznie zaprojektowane trasy · Rosnący poziom trudności</p>
-          <h2 className="mt-1 font-display text-2xl font-bold tracking-tight">Wybierz planszę lub wyzwanie dnia</h2>
+          <h2 className="mt-1 font-display text-xl font-bold tracking-tight sm:text-2xl">Wybierz planszę lub wyzwanie dnia</h2>
         </div>
 
         {/* Daily challenge banner */}
@@ -77,11 +77,11 @@ export function LevelsDrawer({
               : 'border-amber-300/35 bg-amber-400/10 hover:bg-amber-400/18'
           }`}
         >
-          <div className="flex items-start gap-3">
+          <div className="flex min-w-0 items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-400 text-[#082032]">
               <Calendar className="h-5 w-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2 text-xs text-amber-200">
                 <span>Wyzwanie dnia · {dailyChallenge.dateKey}</span>
                 <span>·</span>
@@ -110,7 +110,7 @@ export function LevelsDrawer({
         </button>
 
         {/* Theme filter segmented bar */}
-        <div className="mb-4 flex flex-wrap items-center gap-1 self-start rounded-lg bg-[#061826] p-1">
+        <div className="mb-4 flex max-w-full flex-wrap items-center gap-1 self-start rounded-lg bg-[#061826] p-1">
           {(['all', 'tropical', 'medieval', 'greek'] as const).map((key) => (
             <button
               key={key}
@@ -128,7 +128,7 @@ export function LevelsDrawer({
         </div>
 
         {/* Levels grid */}
-        <div className="grid grid-cols-1 gap-3 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3">
           {filtered.map((level) => {
             const selected = level.id === currentLevelId && !isDailyMode;
             const best = getBestLevelStats(scores, level.id);
@@ -140,30 +140,32 @@ export function LevelsDrawer({
                   onSelectLevel(level.id, false);
                   onClose();
                 }}
-                className={`flex flex-col justify-between rounded-xl border p-4 text-left transition-colors cursor-pointer ${
+                className={`flex min-w-0 flex-col justify-between rounded-xl border p-4 text-left transition-colors cursor-pointer ${
                   selected
                     ? 'border-amber-300 bg-white/14'
                     : 'border-white/12 bg-white/5 hover:border-white/30 hover:bg-white/10'
                 }`}
               >
-                <div>
-                  <div className="flex items-center justify-between text-xs text-sky-200/80">
-                    <span className="flex items-center gap-1.5">
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-2 text-xs text-sky-200/80">
+                    <span className="flex min-w-0 items-center gap-1.5">
                       <span
-                        className="inline-block h-2.5 w-2.5 rounded-full"
+                        className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
                         style={{ backgroundColor: THEME_SWATCH[level.theme] }}
                       />
-                      {level.id}. {THEME_NAMES[level.theme]}
+                      <span className="truncate">
+                        {level.id}. {THEME_NAMES[level.theme]}
+                      </span>
                     </span>
-                    <span>{level.difficulty}</span>
+                    <span className="shrink-0 whitespace-nowrap">{level.difficulty}</span>
                   </div>
                   <div className="mt-1.5 font-display text-lg font-bold text-white">{level.name}</div>
                   <p className="mt-0.5 text-xs text-sky-100/75">{level.subtitle}</p>
                 </div>
 
-                <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-2.5 text-xs">
-                  <span className="flex items-center gap-1 text-sky-100/85 tabular-nums">
-                    <Compass className="h-3.5 w-3.5 text-amber-300" />
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2.5 text-xs">
+                  <span className="flex items-center gap-1 text-sky-100/85 tabular-nums whitespace-nowrap">
+                    <Compass className="h-3.5 w-3.5 shrink-0 text-amber-300" />
                     {level.ports.length} porty · {level.parTimeSec}s
                   </span>
                   <span className="flex items-center gap-0.5">

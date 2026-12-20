@@ -4,7 +4,6 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   PLAYER_PALETTES,
@@ -16,8 +15,8 @@ import {
   type RoomSnapshot,
   type ServerToClientMessage,
   type ShipState,
-} from './shared/gameTypes.js';
-import { getDailyChallenge, getLevelById } from './shared/levels.js';
+} from './shared/gameTypes.ts';
+import { getDailyChallenge, getLevelById } from './shared/levels.ts';
 import {
   SHIP_PAIR_MIN_DIST,
   calculateFinishRewards,
@@ -27,6 +26,7 @@ import {
   findNearestUnvisitedPort,
   isInsidePort,
   normalizeAngle,
+  resolveBreakwaterCollision,
   resolveIslandCollision,
   resolveSeaBoundary,
   resolveShipPairCollision,
@@ -34,7 +34,7 @@ import {
   sanitizeColorIndex,
   sanitizeName,
   sanitizePlayerId,
-} from './shared/physics.js';
+} from './shared/physics.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -46,6 +46,7 @@ const MAX_PLAYERS = 6;
 const ROOM_TTL_MS = 1000 * 60 * 60 * 2; // 2 hours idle cleanup
 
 interface PlayerInternal extends ShipState {
+  actualSteer: number;
   lastInputAt: number;
   disconnectedAt: number | null;
 }
@@ -108,6 +109,7 @@ function positionPlayerAtSpawn(player: PlayerInternal, level: LevelDef, slotInde
   player.angle = sp.angle;
   player.speed = 0;
   player.steerInput = 0;
+  player.actualSteer = 0;
   player.throttleInput = 0;
   player.rollAngle = 0;
   player.boostTimer = 0;
@@ -269,9 +271,9 @@ function stepRoom(room: RoomState) {
 
   room.elapsedMs += DT * 1000;
 
-  const baseMaxSpeed = isTurbo ? 16.2 : 13.0;
-  const turnRate = 2.45;
-  const accelRate = 18.0;
+  const baseMaxSpeed = isTurbo ? 10.6 : 8.4;
+  const turnRate = 1.65;
+  const accelRate = 11.5;
 
   const playerList = Array.from(room.players.values());
 
@@ -287,7 +289,7 @@ function stepRoom(room: RoomState) {
 
     // After finishing, gently let ship cruise in slow victory circle within map bounds
     if (player.finishTimeMs !== null) {
-      player.angle = normalizeAngle(player.angle + 0.5 * DT);
+      player.angle = normalizeAngle(player.angle + 0.45 * DT);
       const cruise = 3.2;
       player.vx += (Math.sin(player.angle) * cruise - player.vx) * 2.5 * DT;
       player.vz += (Math.cos(player.angle) * cruise - player.vz) * 2.5 * DT;
@@ -297,23 +299,33 @@ function stepRoom(room: RoomState) {
       for (const isl of level.islands) {
         resolveIslandCollision(player, isl);
       }
+      if (level.breakwaters) {
+        for (const bw of level.breakwaters) {
+          resolveBreakwaterCollision(player, bw);
+        }
+      }
       player.speed = Math.hypot(player.vx, player.vz);
-      player.rollAngle += (0.14 - player.rollAngle) * 4 * DT;
+      player.rollAngle += (0.12 - player.rollAngle) * 3.5 * DT;
       continue;
     }
 
-    const steer = clamp(player.steerInput, -1, 1);
+    const rawSteer = clamp(player.steerInput, -1, 1);
     const throttle = clamp(player.throttleInput, -0.5, 1);
 
-    // Kid-friendly steering: even at low speed you can turn effortlessly!
-    const steerStrength = 0.72 + Math.min(0.28, Math.abs(player.speed) / 14);
+    // Light rudder smoothing to filter network jitter without adding sluggish lag
+    const rudderRate = player.isKeyboard ? 11.0 : 9.0;
+    player.actualSteer += (rawSteer - player.actualSteer) * Math.min(1, rudderRate * DT);
+    const steer = player.actualSteer;
+
+    // Smooth steering: tighter radius at relaxed speed, calm max rotation for kids
+    const steerStrength = 0.72 + Math.min(0.28, Math.abs(player.speed) / 10);
     player.angle = normalizeAngle(player.angle - steer * turnRate * steerStrength * DT);
 
     // Visual roll into turn
-    const targetRoll = -steer * 0.24 * (0.45 + 0.55 * Math.min(1, player.speed / baseMaxSpeed));
-    player.rollAngle += (targetRoll - player.rollAngle) * 8 * DT;
+    const targetRoll = -steer * 0.18 * (0.45 + 0.55 * Math.min(1, player.speed / baseMaxSpeed));
+    player.rollAngle += (targetRoll - player.rollAngle) * 5.2 * DT;
 
-    const maxSpd = baseMaxSpeed * (player.boostTimer > 0 ? 1.55 : 1.0);
+    const maxSpd = baseMaxSpeed * (player.boostTimer > 0 ? 1.4 : 1.0);
     const desiredSpeed = throttle * maxSpd;
     const fx = Math.sin(player.angle);
     const fz = Math.cos(player.angle);
@@ -321,12 +333,12 @@ function stepRoom(room: RoomState) {
     // Blend current velocity toward desired forward velocity (smooth nautical drift!)
     const targetVx = fx * desiredSpeed;
     const targetVz = fz * desiredSpeed;
-    const blend = Math.min(1, accelRate * DT / Math.max(4, maxSpd));
+    const blend = Math.min(1, (accelRate * DT) / Math.max(4, maxSpd));
     player.vx += (targetVx - player.vx) * blend;
     player.vz += (targetVz - player.vz) * blend;
 
     // Subtle water drag
-    const drag = throttle === 0 ? 0.96 : 0.992;
+    const drag = throttle === 0 ? 0.955 : 0.988;
     player.vx *= drag;
     player.vz *= drag;
 
@@ -340,9 +352,9 @@ function stepRoom(room: RoomState) {
           const factor = (1 - dist / wp.radius) * wp.strength;
           const tangX = -dz / dist;
           const tangZ = dx / dist;
-          player.vx += (tangX * 5.2 + (dx / dist) * 1.1) * factor * DT * 3.0;
-          player.vz += (tangZ * 5.2 + (dz / dist) * 1.1) * factor * DT * 3.0;
-          player.angle = normalizeAngle(player.angle + 0.65 * factor * DT);
+          player.vx += (tangX * 3.8 + (dx / dist) * 0.85) * factor * DT * 2.6;
+          player.vz += (tangZ * 3.8 + (dz / dist) * 0.85) * factor * DT * 2.6;
+          player.angle = normalizeAngle(player.angle + 0.45 * factor * DT);
         }
       }
     }
@@ -369,6 +381,26 @@ function stepRoom(room: RoomState) {
           type: 'feedback',
           feedback: { kind: 'bump' },
         });
+      }
+    }
+
+    // Harbor breakwater stone jetty collisions
+    if (level.breakwaters) {
+      for (const bw of level.breakwaters) {
+        const res = resolveBreakwaterCollision(player, bw);
+        if (res.collided && res.impactSpeed > 1.8 && player.bumpTimer <= 0) {
+          player.bumpTimer = 0.42;
+          room.pendingEvents.push({
+            type: 'bump',
+            playerId: player.id,
+            x: player.x,
+            z: player.z,
+          });
+          sendJson(room.playerSockets.get(player.id), {
+            type: 'feedback',
+            feedback: { kind: 'bump' },
+          });
+        }
       }
     }
 
@@ -405,8 +437,8 @@ function stepRoom(room: RoomState) {
         player.boostTimer = 2.2;
         const bx = Math.sin(player.angle);
         const bz = Math.cos(player.angle);
-        player.vx = bx * baseMaxSpeed * 1.45;
-        player.vz = bz * baseMaxSpeed * 1.45;
+        player.vx = bx * baseMaxSpeed * 1.3;
+        player.vz = bz * baseMaxSpeed * 1.3;
         room.pendingEvents.push({
           type: 'boost',
           playerId: player.id,
@@ -585,6 +617,7 @@ async function startServer() {
   // Mount Vite middleware in dev, static dist in prod
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -662,6 +695,7 @@ async function startServer() {
             angle: Math.PI,
             speed: 0,
             steerInput: 0,
+            actualSteer: 0,
             throttleInput: 0,
             rollAngle: 0,
             boostTimer: 0,
@@ -694,6 +728,33 @@ async function startServer() {
         return;
       }
 
+      if (msg.type === 'player:start_race' && joinedRoom && role === 'player' && socketPlayerId) {
+        if (
+          joinedRoom.players.has(socketPlayerId) &&
+          (joinedRoom.phase === 'lobby' || joinedRoom.phase === 'finished')
+        ) {
+          joinedRoom.lastActivityAt = Date.now();
+          resetRoomForRace(joinedRoom, true);
+          broadcastRoom(joinedRoom);
+        }
+        return;
+      }
+
+      if (msg.type === 'player:select_level' && joinedRoom && role === 'player' && socketPlayerId) {
+        if (
+          joinedRoom.players.has(socketPlayerId) &&
+          (joinedRoom.phase === 'lobby' || joinedRoom.phase === 'finished')
+        ) {
+          const level = getLevelById(Number(msg.levelId) || 1);
+          joinedRoom.levelId = level.id;
+          joinedRoom.isDailyMode = Boolean(msg.isDailyMode);
+          joinedRoom.lastActivityAt = Date.now();
+          resetRoomForRace(joinedRoom, false);
+          broadcastRoom(joinedRoom);
+        }
+        return;
+      }
+
       if (msg.type === 'host:add_keyboard_player' && joinedRoom && role === 'host') {
         const pid = 'host-kbd-1';
         if (!joinedRoom.players.has(pid) && joinedRoom.players.size < MAX_PLAYERS) {
@@ -713,6 +774,7 @@ async function startServer() {
             angle: Math.PI,
             speed: 0,
             steerInput: 0,
+            actualSteer: 0,
             throttleInput: 0,
             rollAngle: 0,
             boostTimer: 0,
@@ -794,6 +856,7 @@ async function startServer() {
             angle: Math.PI,
             speed: 0,
             steerInput: 0,
+            actualSteer: 0,
             throttleInput: 0,
             rollAngle: 0,
             boostTimer: 0,

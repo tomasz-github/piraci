@@ -6,6 +6,8 @@ export type DailyModifierId = 'turbo_wind' | 'golden_order' | 'calm_bonus' | 'fa
 
 export type GamePhase = 'lobby' | 'countdown' | 'racing' | 'finished';
 
+export type IslandShapeKind = 'round' | 'oval' | 'bean' | 'crescent' | 'ridge' | 'starfish';
+
 export interface IslandDef {
   id: string;
   x: number;
@@ -14,6 +16,18 @@ export interface IslandDef {
   height: number;
   shapeSeed: number;
   variant: 'palm' | 'rock' | 'village' | 'castle' | 'temple' | 'ruin' | 'lighthouse';
+  shapeKind?: IslandShapeKind;
+  shapeAngle?: number;
+}
+
+export interface BreakwaterDef {
+  id: string;
+  x: number;
+  z: number;
+  angle: number; // Direction breakwater extends along local +Z
+  length: number;
+  width: number;
+  beaconColor?: 'red' | 'green';
 }
 
 export interface PortDef {
@@ -70,6 +84,7 @@ export interface LevelDef {
   boosts: BoostDef[];
   whirlpools: WhirlpoolDef[];
   rafts: RaftDef[];
+  breakwaters?: BreakwaterDef[];
 }
 
 export interface DailyChallengeInfo {
@@ -182,6 +197,8 @@ export interface ClientToServerMessage {
     | 'player:input'
     | 'player:rename'
     | 'player:rejoin'
+    | 'player:start_race'
+    | 'player:select_level'
     | 'ping';
   roomCode?: string;
   levelId?: number;
