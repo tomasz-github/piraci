@@ -1,0 +1,6 @@
+{
+  "name": "Kurs na Port",
+  "description": "Rodzinna gra wyścigowa 3D dla dzieci w pirackim klimacie. Skanuj kod QR telefonem, steruj pochyleniem lub palcem i odwiedź wszystkie porty na 10 wyspiarskich planszach.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
