@@ -164,6 +164,8 @@ export interface RoomSnapshot {
   phase: GamePhase;
   countdownSec: number;
   elapsedMs: number;
+  expectedPlayers: number;
+  leaderPlayerId: string | null;
   players: ShipState[];
   raftPositions: Array<{ id: string; x: number; z: number; angle: number }>;
   events: RoomEvent[];
@@ -191,6 +193,8 @@ export interface ClientToServerMessage {
     | 'host:select_level'
     | 'host:start_race'
     | 'host:reset_race'
+    | 'host:reset_room'
+    | 'host:set_expected_players'
     | 'host:add_keyboard_player'
     | 'host:remove_player'
     | 'player:join'
@@ -199,10 +203,12 @@ export interface ClientToServerMessage {
     | 'player:rejoin'
     | 'player:start_race'
     | 'player:select_level'
+    | 'player:set_expected_players'
     | 'ping';
   roomCode?: string;
   levelId?: number;
   isDailyMode?: boolean;
+  expectedPlayers?: number;
   playerId?: string;
   name?: string;
   colorIndex?: number;

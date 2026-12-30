@@ -69,7 +69,7 @@ export function HostBoard() {
   const toastSeqRef = useRef(0);
   const prevPhaseRef = useRef<RoomSnapshot['phase']>('lobby');
 
-  const [roomCode] = useState<string>(getRoomCodeFromUrl);
+  const [roomCode, setRoomCode] = useState<string>(getRoomCodeFromUrl);
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
   const [wsStatus, setWsStatus] = useState<'connecting' | 'open' | 'closed'>('connecting');
@@ -158,7 +158,9 @@ export function HostBoard() {
         } catch {
           return;
         }
-        if (msg.type === 'snapshot' && msg.snapshot) {
+        if (msg.type === 'error') {
+          showToast(msg.message ?? 'Operacja niemożliwa', undefined, '#f59e0b');
+        } else if (msg.type === 'snapshot' && msg.snapshot) {
           const snap = msg.snapshot;
           const level = getLevelById(snap.levelId);
           setSnapshot(snap);
@@ -317,8 +319,36 @@ export function HostBoard() {
     handleSelectLevel(nextId, false);
   };
 
+  const handleChangeExpectedPlayers = (count: number) => {
+    sendMsg({ type: 'host:set_expected_players', expectedPlayers: count });
+  };
+
+  const handleResetRoom = () => {
+    savedFinishIdsRef.current.clear();
+    prevPhaseRef.current = 'lobby';
+    sendMsg({ type: 'host:reset_room' });
+    showToast('Pokój zresetowany', 'Zeskanuj kod QR, aby dołączyć ponownie', '#38bdf8');
+  };
+
+  const handleChangeRoomCode = (raw: string) => {
+    const nextCode = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'KURS';
+    if (nextCode === roomCode) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set('room', nextCode);
+    window.history.replaceState({}, '', url.toString());
+    savedFinishIdsRef.current.clear();
+    prevPhaseRef.current = 'lobby';
+    setSnapshot(null);
+    setRoomCode(nextCode);
+    showToast(`Nowy pokój: ${nextCode}`, 'Zeskanuj nowy kod QR', '#38bdf8');
+  };
+
   const players = snapshot?.players ?? [];
   const phase = snapshot?.phase ?? 'lobby';
+  const expectedPlayers = snapshot?.expectedPlayers ?? 1;
+  const readyCount = players.filter((p) => p.connected || p.isKeyboard).length;
+  const canStartRace = players.length > 0 ? readyCount >= expectedPlayers : expectedPlayers <= 1;
+  const canEditRoomSettings = phase === 'lobby' || phase === 'finished';
   const sortedStandings: ShipState[] = useMemo(() => {
     return [...players].sort((a, b) => {
       if (a.rank !== null && b.rank !== null) return a.rank - b.rank;
@@ -495,11 +525,12 @@ export function HostBoard() {
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
               <button
                 type="button"
+                disabled={!canStartRace}
                 onClick={handleStartRace}
-                className="flex items-center gap-2 rounded-lg border border-white/20 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/20 cursor-pointer whitespace-nowrap"
+                className="flex items-center gap-2 rounded-lg border border-white/20 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/20 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
               >
                 <RotateCcw className="h-4 w-4" />
-                Powtórz wyścig
+                {canStartRace ? 'Powtórz wyścig' : `Czekam (${readyCount}/${expectedPlayers})`}
               </button>
               <button
                 type="button"
@@ -543,11 +574,12 @@ export function HostBoard() {
               ) : (
                 <button
                   type="button"
+                  disabled={!canStartRace}
                   onClick={handleStartRace}
-                  className="flex items-center gap-1.5 rounded-lg bg-amber-400 px-5 py-2 text-sm font-bold text-[#082032] hover:bg-amber-300 cursor-pointer whitespace-nowrap"
+                  className="flex items-center gap-1.5 rounded-lg bg-amber-400 px-5 py-2 text-sm font-bold text-[#082032] hover:bg-amber-300 disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
                 >
                   <Play className="h-4 w-4 fill-current" />
-                  Start
+                  {canStartRace ? 'Start' : `Czekam (${readyCount}/${expectedPlayers})`}
                 </button>
               )}
 
@@ -617,9 +649,17 @@ export function HostBoard() {
           joinUrl={joinUrl}
           isLocalhostHint={Boolean(serverInfo?.isLocalhost)}
           players={players}
+          expectedPlayers={expectedPlayers}
+          readyCount={readyCount}
+          leaderPlayerId={snapshot?.leaderPlayerId ?? null}
+          canEditRoomSettings={canEditRoomSettings}
+          canStartRace={canStartRace}
           onClose={() => setOpenModal('none')}
           onAddKeyboardPlayer={() => sendMsg({ type: 'host:add_keyboard_player', name: 'Kapitan Fala' })}
           onRemovePlayer={(playerId) => sendMsg({ type: 'host:remove_player', playerId })}
+          onChangeExpectedPlayers={handleChangeExpectedPlayers}
+          onChangeRoomCode={handleChangeRoomCode}
+          onResetRoom={handleResetRoom}
           onStartRace={handleStartRace}
         />
       )}

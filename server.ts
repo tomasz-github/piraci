@@ -61,6 +61,8 @@ interface RoomState {
   lastCountdownTick: number;
   elapsedMs: number;
   worldTimeSec: number;
+  expectedPlayers: number;
+  leaderPlayerId: string | null;
   players: Map<string, PlayerInternal>;
   hosts: Set<WebSocket>;
   playerSockets: Map<string, WebSocket>;
@@ -71,6 +73,33 @@ interface RoomState {
 }
 
 const rooms = new Map<string, RoomState>();
+
+function clampExpectedPlayers(raw: unknown): number {
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n)) return 1;
+  return Math.max(1, Math.min(MAX_PLAYERS, n));
+}
+
+function getReadyPlayerCount(room: RoomState): number {
+  let count = 0;
+  for (const p of room.players.values()) {
+    if (p.connected || p.isKeyboard) count++;
+  }
+  return count;
+}
+
+function ensureLeader(room: RoomState): void {
+  if (room.leaderPlayerId) {
+    const current = room.players.get(room.leaderPlayerId);
+    if (current && (current.connected || current.isKeyboard)) {
+      return;
+    }
+  }
+  const next = Array.from(room.players.values())
+    .filter((p) => p.connected || p.isKeyboard)
+    .sort((a, b) => a.slotIndex - b.slotIndex)[0];
+  room.leaderPlayerId = next ? next.id : null;
+}
 
 function getOrCreateRoom(rawCode?: string): RoomState {
   const code = sanitizeCode(rawCode);
@@ -86,6 +115,8 @@ function getOrCreateRoom(rawCode?: string): RoomState {
       lastCountdownTick: 0,
       elapsedMs: 0,
       worldTimeSec: 0,
+      expectedPlayers: 1,
+      leaderPlayerId: null,
       players: new Map(),
       hosts: new Set(),
       playerSockets: new Map(),
@@ -194,6 +225,7 @@ function buildSnapshot(room: RoomState, includeEvents: boolean): RoomSnapshot {
       isKeyboard: p.isKeyboard,
     }));
 
+  ensureLeader(room);
   const snap: RoomSnapshot = {
     roomCode: room.roomCode,
     levelId: room.levelId,
@@ -202,6 +234,8 @@ function buildSnapshot(room: RoomState, includeEvents: boolean): RoomSnapshot {
     phase: room.phase,
     countdownSec: Math.max(0, Math.ceil(room.countdownRemaining)),
     elapsedMs: Math.round(room.elapsedMs),
+    expectedPlayers: room.expectedPlayers,
+    leaderPlayerId: room.leaderPlayerId,
     players,
     raftPositions: computeRaftPositions(level, room.worldTimeSec),
     events: includeEvents ? room.pendingEvents.splice(0, room.pendingEvents.length) : [],
@@ -676,8 +710,8 @@ async function startServer() {
       }
 
       if (msg.type === 'host:start_race' && joinedRoom && role === 'host') {
-        // Ensure at least one player (auto-add host keyboard captain if lobby empty)
-        if (joinedRoom.players.size === 0) {
+        // Ensure at least one player (auto-add host keyboard captain if solo lobby is empty)
+        if (joinedRoom.players.size === 0 && joinedRoom.expectedPlayers <= 1) {
           const palette = PLAYER_PALETTES[0];
           const pid = 'host-kbd-1';
           const level = getLevelById(joinedRoom.levelId);
@@ -716,6 +750,16 @@ async function startServer() {
           const goldenOrder = joinedRoom.isDailyMode && joinedRoom.dailyChallenge.modifier === 'golden_order';
           positionPlayerAtSpawn(p, level, 0, goldenOrder);
           joinedRoom.players.set(pid, p);
+          ensureLeader(joinedRoom);
+        } else {
+          const ready = getReadyPlayerCount(joinedRoom);
+          if (ready < joinedRoom.expectedPlayers) {
+            sendJson(ws, {
+              type: 'error',
+              message: `Czekamy na wszystkich graczy (${ready}/${joinedRoom.expectedPlayers}).`,
+            });
+            return;
+          }
         }
         resetRoomForRace(joinedRoom, true);
         broadcastRoom(joinedRoom);
@@ -728,13 +772,69 @@ async function startServer() {
         return;
       }
 
+      if (msg.type === 'host:reset_room' && joinedRoom && role === 'host') {
+        for (const sock of joinedRoom.playerSockets.values()) {
+          sendJson(sock, {
+            type: 'error',
+            message: 'Pokój został zresetowany przez gospodarza. Dołącz ponownie.',
+          });
+        }
+        joinedRoom.playerSockets.clear();
+        joinedRoom.players.clear();
+        joinedRoom.levelId = 1;
+        joinedRoom.isDailyMode = false;
+        joinedRoom.expectedPlayers = 1;
+        joinedRoom.leaderPlayerId = null;
+        joinedRoom.lastActivityAt = Date.now();
+        resetRoomForRace(joinedRoom, false);
+        broadcastRoom(joinedRoom);
+        return;
+      }
+
+      if (msg.type === 'host:set_expected_players' && joinedRoom && role === 'host') {
+        if (joinedRoom.phase === 'lobby' || joinedRoom.phase === 'finished') {
+          joinedRoom.expectedPlayers = clampExpectedPlayers(msg.expectedPlayers);
+          joinedRoom.lastActivityAt = Date.now();
+          broadcastRoom(joinedRoom);
+        }
+        return;
+      }
+
       if (msg.type === 'player:start_race' && joinedRoom && role === 'player' && socketPlayerId) {
         if (
           joinedRoom.players.has(socketPlayerId) &&
           (joinedRoom.phase === 'lobby' || joinedRoom.phase === 'finished')
         ) {
+          const ready = getReadyPlayerCount(joinedRoom);
+          if (ready < joinedRoom.expectedPlayers) {
+            sendJson(ws, {
+              type: 'error',
+              message: `Czekamy na wszystkich graczy (${ready}/${joinedRoom.expectedPlayers}).`,
+            });
+            return;
+          }
           joinedRoom.lastActivityAt = Date.now();
           resetRoomForRace(joinedRoom, true);
+          broadcastRoom(joinedRoom);
+        }
+        return;
+      }
+
+      if (msg.type === 'player:set_expected_players' && joinedRoom && role === 'player' && socketPlayerId) {
+        if (
+          joinedRoom.players.has(socketPlayerId) &&
+          (joinedRoom.phase === 'lobby' || joinedRoom.phase === 'finished')
+        ) {
+          ensureLeader(joinedRoom);
+          if (joinedRoom.leaderPlayerId && joinedRoom.leaderPlayerId !== socketPlayerId) {
+            sendJson(ws, {
+              type: 'error',
+              message: 'Liczbę graczy ustala pierwszy kapitan (lider).',
+            });
+            return;
+          }
+          joinedRoom.expectedPlayers = clampExpectedPlayers(msg.expectedPlayers);
+          joinedRoom.lastActivityAt = Date.now();
           broadcastRoom(joinedRoom);
         }
         return;
@@ -795,6 +895,7 @@ async function startServer() {
           const goldenOrder = joinedRoom.isDailyMode && joinedRoom.dailyChallenge.modifier === 'golden_order';
           positionPlayerAtSpawn(p, level, p.slotIndex, goldenOrder);
           joinedRoom.players.set(pid, p);
+          ensureLeader(joinedRoom);
           broadcastRoom(joinedRoom);
         }
         return;
@@ -811,6 +912,7 @@ async function startServer() {
           }
           let idx = 0;
           for (const p of joinedRoom.players.values()) p.slotIndex = idx++;
+          ensureLeader(joinedRoom);
           broadcastRoom(joinedRoom);
         }
         return;
@@ -824,6 +926,7 @@ async function startServer() {
 
         const rawRequestedId = sanitizePlayerId(msg.playerId);
         const requestedId = rawRequestedId === 'host-kbd-1' ? '' : rawRequestedId;
+        const hadNoActivePlayers = getReadyPlayerCount(room) === 0;
         let player = requestedId ? room.players.get(requestedId) : undefined;
 
         if (!player) {
@@ -883,6 +986,14 @@ async function startServer() {
           if (msg.name) player.name = sanitizeName(msg.name, player.name);
         }
 
+        if (hadNoActivePlayers || !room.leaderPlayerId) {
+          room.leaderPlayerId = player.id;
+          if (msg.expectedPlayers !== undefined) {
+            room.expectedPlayers = clampExpectedPlayers(msg.expectedPlayers);
+          }
+        }
+        ensureLeader(room);
+
         socketPlayerId = player.id;
         room.playerSockets.set(player.id, ws);
         sendJson(ws, {
@@ -938,6 +1049,7 @@ async function startServer() {
           joinedRoom.playerSockets.delete(socketPlayerId);
           player.connected = false;
           player.disconnectedAt = Date.now();
+          ensureLeader(joinedRoom);
           broadcastRoom(joinedRoom);
         }
       }

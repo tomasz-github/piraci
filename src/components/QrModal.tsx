@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Copy, Check, X, Smartphone, Keyboard, Trash2 } from 'lucide-react';
+import { Copy, Check, X, Smartphone, Keyboard, Trash2, RotateCcw, Users } from 'lucide-react';
 import type { ShipState } from '../../shared/gameTypes';
 
 interface QrModalProps {
@@ -8,9 +8,17 @@ interface QrModalProps {
   joinUrl: string;
   isLocalhostHint: boolean;
   players: ShipState[];
+  expectedPlayers: number;
+  readyCount: number;
+  leaderPlayerId: string | null;
+  canEditRoomSettings: boolean;
+  canStartRace: boolean;
   onClose: () => void;
   onAddKeyboardPlayer: () => void;
   onRemovePlayer: (playerId: string) => void;
+  onChangeExpectedPlayers: (count: number) => void;
+  onChangeRoomCode: (code: string) => void;
+  onResetRoom: () => void;
   onStartRace: () => void;
 }
 
@@ -19,13 +27,26 @@ export function QrModal({
   joinUrl,
   isLocalhostHint,
   players,
+  expectedPlayers,
+  readyCount,
+  leaderPlayerId,
+  canEditRoomSettings,
+  canStartRace,
   onClose,
   onAddKeyboardPlayer,
   onRemovePlayer,
+  onChangeExpectedPlayers,
+  onChangeRoomCode,
+  onResetRoom,
   onStartRace,
 }: QrModalProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
+  const [roomDraft, setRoomDraft] = useState(roomCode);
+
+  useEffect(() => {
+    setRoomDraft(roomCode);
+  }, [roomCode]);
 
   useEffect(() => {
     let active = true;
@@ -52,6 +73,18 @@ export function QrModal({
       // Ignore clipboard failure
     }
   };
+
+  const handleApplyRoomCode = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = roomDraft.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    if (!clean || clean === roomCode) {
+      setRoomDraft(roomCode);
+      return;
+    }
+    onChangeRoomCode(clean);
+  };
+
+  const waitingForPlayers = readyCount < expectedPlayers;
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#04131f]/78 p-3 sm:p-4">
@@ -92,12 +125,12 @@ export function QrModal({
           </div>
 
           <div className="flex min-w-0 flex-col justify-between gap-4">
-            <div className="min-w-0">
+            <div className="min-w-0 space-y-3.5">
               <p className="text-sm leading-relaxed text-sky-100/90">
-                Zeskanuj kod aparatem telefonu Samsung (Chrome lub Samsung Internet). Telefon zamieni się w ster pochylenia lub ster dotykowy.
+                Zeskanuj kod aparatem telefonu (Chrome lub Samsung Internet). Wszyscy gracze w pokoju grają zawsze na tej samej planszy.
               </p>
 
-              <div className="mt-3 flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-lg border border-white/15 bg-[#061826] px-3 py-2">
+              <div className="flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-lg border border-white/15 bg-[#061826] px-3 py-2">
                 <span
                   className="min-w-0 flex-1 truncate font-mono text-xs text-sky-200"
                   title={joinUrl}
@@ -115,12 +148,49 @@ export function QrModal({
               </div>
 
               {isLocalhostHint && (
-                <p className="mt-2 text-xs leading-snug text-amber-200/90">
+                <p className="text-xs leading-snug text-amber-200/90">
                   W sieci domowej Wi‑Fi telefony muszą być podłączone do tego samego routera co komputer.
                 </p>
               )}
 
-              <div className="mt-4 min-w-0">
+              {/* Expected players & waiting gate */}
+              <div className="min-w-0 rounded-xl border border-white/12 bg-[#061826]/70 p-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="flex items-center gap-1.5 font-medium text-sky-100">
+                    <Users className="h-3.5 w-3.5 text-amber-300" />
+                    Oczekiwani gracze
+                  </span>
+                  <span
+                    className={`font-mono font-semibold tabular-nums ${
+                      waitingForPlayers ? 'text-amber-300' : 'text-emerald-300'
+                    }`}
+                  >
+                    Gotowi: {readyCount}/{expectedPlayers}
+                  </span>
+                </div>
+                <div className="grid grid-cols-6 gap-1.5">
+                  {[1, 2, 3, 4, 5, 6].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      disabled={!canEditRoomSettings}
+                      onClick={() => onChangeExpectedPlayers(n)}
+                      className={`rounded-md py-1.5 font-mono text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer ${
+                        expectedPlayers === n
+                          ? 'bg-amber-400 text-[#082032]'
+                          : 'border border-white/15 bg-white/5 text-sky-100 hover:bg-white/15'
+                      }`}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1.5 text-[11px] leading-snug text-sky-200/75">
+                  Pierwszy kapitan może ustawić liczbę graczy przy wejściu — gra poczeka, aż wszyscy dołączą.
+                </p>
+              </div>
+
+              <div className="min-w-0">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-200/80">
                   <span>Podłączeni kapitanowie ({players.length}/6)</span>
                   <button
@@ -134,12 +204,16 @@ export function QrModal({
                 </div>
 
                 {players.length === 0 ? (
-                  <div className="flex items-start gap-2.5 rounded-lg border border-dashed border-white/20 px-3 py-3.5 text-xs leading-relaxed text-sky-100/75">
+                  <div className="flex items-start gap-2.5 rounded-lg border border-dashed border-white/20 px-3 py-3 text-xs leading-relaxed text-sky-100/75">
                     <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-                    <span>Czekam na telefony… Możesz też od razu wcisnąć Start i zagrać strzałkami lub WSAD.</span>
+                    <span>
+                      {expectedPlayers > 1
+                        ? `Czekam na ${expectedPlayers} kapitanów…`
+                        : 'Czekam na telefony… Możesz też od razu wcisnąć Start i zagrać strzałkami lub WSAD.'}
+                    </span>
                   </div>
                 ) : (
-                  <ul className="max-h-40 space-y-1.5 overflow-y-auto pr-1">
+                  <ul className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
                     {players.map((p) => (
                       <li
                         key={p.id}
@@ -153,6 +227,7 @@ export function QrModal({
                           <span className="truncate font-medium">{p.name}</span>
                           <span className="shrink-0 text-xs text-sky-200/70 whitespace-nowrap">
                             {p.isKeyboard ? 'Klawiatura' : p.connected ? 'Telefon' : 'Odłączony'}
+                            {p.id === leaderPlayerId ? ' · Lider' : ''}
                           </span>
                         </div>
                         <button
@@ -168,9 +243,41 @@ export function QrModal({
                   </ul>
                 )}
               </div>
+
+              {/* Room code change + room reset */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#061826]/60 px-3 py-2.5">
+                <form onSubmit={handleApplyRoomCode} className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={roomDraft}
+                    onChange={(e) =>
+                      setRoomDraft(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))
+                    }
+                    maxLength={6}
+                    placeholder="KOD"
+                    aria-label="Kod pokoju"
+                    className="w-24 min-w-0 rounded-md border border-white/15 bg-[#082032] px-2.5 py-1.5 font-mono text-xs font-semibold tracking-wider text-white placeholder-white/40 focus:border-amber-300 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="shrink-0 rounded-md bg-white/10 px-2.5 py-1.5 text-xs font-medium text-sky-100 hover:bg-white/20 cursor-pointer whitespace-nowrap"
+                  >
+                    Zmień pokój
+                  </button>
+                </form>
+
+                <button
+                  type="button"
+                  onClick={onResetRoom}
+                  className="flex shrink-0 items-center gap-1.5 rounded-md border border-rose-400/30 bg-rose-500/15 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25 cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Resetuj pokój
+                </button>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={onClose}
@@ -180,13 +287,14 @@ export function QrModal({
               </button>
               <button
                 type="button"
+                disabled={!canStartRace}
                 onClick={() => {
                   onClose();
                   onStartRace();
                 }}
-                className="rounded-lg bg-amber-400 px-5 py-2 text-sm font-bold text-[#082032] hover:bg-amber-300 cursor-pointer whitespace-nowrap"
+                className="rounded-lg bg-amber-400 px-5 py-2 text-sm font-bold text-[#082032] hover:bg-amber-300 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
               >
-                Start wyścigu
+                {canStartRace ? 'Start wyścigu' : `Czekam (${readyCount}/${expectedPlayers})`}
               </button>
             </div>
           </div>

@@ -13,6 +13,7 @@ import {
   Calendar,
   X,
   ArrowRight,
+  Users,
 } from 'lucide-react';
 import {
   PLAYER_PALETTES,
@@ -76,6 +77,7 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
   const [joined, setJoined] = useState(false);
   const [nameDraft, setNameDraft] = useState(prefs.name);
   const [colorIndex, setColorIndex] = useState(prefs.colorIndex);
+  const [expectedPlayersDraft, setExpectedPlayersDraft] = useState(1);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
 
@@ -97,7 +99,7 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
   const controlRef = useRef({ steer: 0, throttle: 0 });
   const smoothedRef = useRef({ steer: 0, throttle: 0 });
   const heldDirRef = useRef({ left: false, right: false });
-  const joinInfoRef = useRef({ name: prefs.name, colorIndex: prefs.colorIndex });
+  const joinInfoRef = useRef({ name: prefs.name, colorIndex: prefs.colorIndex, expectedPlayers: 1 });
   const phaseRef = useRef<RoomSnapshot['phase']>('lobby');
   const calibrationRef = useRef({ beta: 35, gamma: 0, hasBaseline: false });
   const rawTiltRef = useRef({ beta: 35, gamma: 0 });
@@ -107,7 +109,7 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
   const flashTimerRef = useRef(0);
   const lastMotionAtRef = useRef(0);
 
-  joinInfoRef.current = { name: nameDraft, colorIndex };
+  joinInfoRef.current = { name: nameDraft, colorIndex, expectedPlayers: expectedPlayersDraft };
   phaseRef.current = snapshot?.phase ?? 'lobby';
 
   const triggerVibrate = useCallback((pattern: number | number[]) => {
@@ -175,6 +177,7 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
             playerId: prefs.playerId,
             name: joinInfoRef.current.name,
             colorIndex: joinInfoRef.current.colorIndex,
+            expectedPlayers: joinInfoRef.current.expectedPlayers,
           } satisfies ClientToServerMessage),
         );
       };
@@ -191,14 +194,18 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
         } else if (msg.type === 'joined' && msg.snapshot) {
           setSnapshot(msg.snapshot);
           const found = msg.snapshot.players.find((p) => p.id === prefs.playerId);
-          if (found) setMyShip(found);
+          setMyShip(found ?? null);
         } else if (msg.type === 'snapshot' && msg.snapshot) {
           setSnapshot(msg.snapshot);
           if (msg.snapshot.phase === 'countdown' || msg.snapshot.phase === 'racing') {
             setShowLevels(false);
           }
+          const ready = msg.snapshot.players.filter((p) => p.connected || p.isKeyboard).length;
+          if (ready >= msg.snapshot.expectedPlayers) {
+            setErrorText((prev) => (prev && prev.startsWith('Czekamy na wszystkich graczy') ? null : prev));
+          }
           const found = msg.snapshot.players.find((p) => p.id === prefs.playerId);
-          if (found) setMyShip(found);
+          setMyShip(found ?? null);
         } else if (msg.type === 'feedback' && msg.feedback) {
           const f = msg.feedback;
           if (f.kind === 'port') {
@@ -488,6 +495,21 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
     [triggerVibrate],
   );
 
+  const handleSetExpectedPlayersFromPhone = useCallback(
+    (count: number) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      triggerVibrate(25);
+      ws.send(
+        JSON.stringify({
+          type: 'player:set_expected_players',
+          expectedPlayers: count,
+        } satisfies ClientToServerMessage),
+      );
+    },
+    [triggerVibrate],
+  );
+
   const currentLevel = useMemo(
     () => getLevelById(snapshot?.levelId ?? 1),
     [snapshot?.levelId],
@@ -503,7 +525,18 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
     [dailyChallenge.levelId],
   );
   const canChangeLevel = snapshot?.phase === 'lobby' || snapshot?.phase === 'finished';
+  const expectedPlayers = snapshot?.expectedPlayers ?? 1;
+  const readyCount = useMemo(
+    () => (snapshot?.players ?? []).filter((p) => p.connected || p.isKeyboard).length,
+    [snapshot?.players],
+  );
+  const isLeader = Boolean(snapshot?.leaderPlayerId && snapshot.leaderPlayerId === prefs.playerId);
+  const waitingForPlayers = readyCount < expectedPlayers;
+  const canStartFromPhone = wsConnected && !waitingForPlayers;
   const activeColor = myShip?.color ?? PLAYER_PALETTES[colorIndex].color;
+  const needsRejoin = Boolean(
+    errorText && (errorText.includes('zresetowany') || errorText.includes('odłączony')),
+  );
 
   // --- JOIN SCREEN ---
   if (!joined) {
@@ -557,6 +590,32 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
             </div>
           </div>
 
+          <div>
+            <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-sky-200/85">
+              <Users className="h-3.5 w-3.5 text-amber-300" />
+              Oczekiwana liczba graczy
+            </div>
+            <div className="grid grid-cols-6 gap-1.5">
+              {[1, 2, 3, 4, 5, 6].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setExpectedPlayersDraft(n)}
+                  className={`rounded-lg py-2.5 font-mono text-sm font-bold transition-colors cursor-pointer ${
+                    expectedPlayersDraft === n
+                      ? 'bg-amber-400 text-[#082032]'
+                      : 'border border-white/15 bg-white/5 text-sky-100 hover:bg-white/10'
+                  }`}
+                >
+                  {n}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1.5 text-[11px] leading-snug text-sky-200/70">
+              Jeśli wchodzisz jako pierwszy, ustaw ilu graczy ma dołączyć — gra poczeka na wszystkich.
+            </p>
+          </div>
+
           <button
             type="submit"
             className="w-full rounded-xl bg-amber-400 py-4 font-display text-lg font-bold text-[#082032] shadow-lg active:scale-[0.99] cursor-pointer"
@@ -599,8 +658,22 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
       </div>
 
       {errorText && (
-        <div className="mx-4 mt-3 rounded-xl border border-rose-400/40 bg-rose-500/20 px-3.5 py-2.5 text-center text-xs text-rose-100">
-          {errorText}
+        <div className="mx-4 mt-3 flex flex-col items-center gap-2 rounded-xl border border-rose-400/40 bg-rose-500/20 px-3.5 py-2.5 text-center text-xs text-rose-100">
+          <span>{errorText}</span>
+          {needsRejoin && (
+            <button
+              type="button"
+              onClick={() => {
+                setErrorText(null);
+                setSnapshot(null);
+                setMyShip(null);
+                setJoined(false);
+              }}
+              className="rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25 cursor-pointer"
+            >
+              Dołącz ponownie
+            </button>
+          )}
         </div>
       )}
 
@@ -686,7 +759,35 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
                 <div className="font-semibold text-amber-300">{myShip.score}</div>
               </div>
             </div>
-            <div className="mt-5 flex flex-col gap-2.5">
+            {waitingForPlayers && (
+              <div className="mt-4 rounded-lg border border-amber-300/35 bg-amber-400/15 px-3 py-2 text-xs font-medium text-amber-200 tabular-nums">
+                Czekamy na wszystkich graczy ({readyCount}/{expectedPlayers})
+              </div>
+            )}
+            {isLeader && (
+              <div className="mt-3 rounded-xl border border-white/10 bg-[#061826]/70 p-2.5">
+                <div className="mb-1.5 text-[11px] font-medium text-sky-200/80">
+                  Oczekiwana liczba graczy (lider)
+                </div>
+                <div className="grid grid-cols-6 gap-1">
+                  {[1, 2, 3, 4, 5, 6].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => handleSetExpectedPlayersFromPhone(n)}
+                      className={`rounded-md py-1.5 font-mono text-xs font-bold cursor-pointer ${
+                        expectedPlayers === n
+                          ? 'bg-amber-400 text-[#082032]'
+                          : 'border border-white/15 bg-white/5 text-sky-100'
+                      }`}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="mt-4 flex flex-col gap-2.5">
               <button
                 type="button"
                 onClick={handleNextLevelFromPhone}
@@ -699,11 +800,11 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
               <button
                 type="button"
                 onClick={handleStartFromPhone}
-                disabled={!wsConnected}
+                disabled={!canStartFromPhone}
                 className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/10 py-3 text-sm font-semibold text-white hover:bg-white/15 active:scale-[0.99] disabled:opacity-50 cursor-pointer"
               >
                 <Play className="h-4 w-4 fill-current" />
-                Powtórz wyścig
+                {waitingForPlayers ? `Czekam (${readyCount}/${expectedPlayers})` : 'Powtórz wyścig'}
               </button>
               <button
                 type="button"
@@ -835,15 +936,45 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
         )}
       </div>
 
-      {/* Lobby controls footer (every player can pick a map & start from their phone!) */}
+      {/* Lobby controls footer (every player can pick a map & wait/start from their phone!) */}
       {snapshot?.phase === 'lobby' && (
-        <div className="flex shrink-0 flex-col items-center gap-2 border-t border-white/12 bg-[#061826] px-3 py-3 sm:flex-row sm:justify-between sm:px-4">
-          <div className="flex w-full items-center gap-2 sm:w-auto">
+        <div className="flex shrink-0 flex-col gap-2 border-t border-white/12 bg-[#061826] px-3 py-3 sm:px-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span
+              className={`font-medium tabular-nums ${
+                waitingForPlayers ? 'text-amber-300' : 'text-emerald-300'
+              }`}
+            >
+              {waitingForPlayers
+                ? `Czekamy na graczy: ${readyCount}/${expectedPlayers}`
+                : `Wszyscy gotowi (${readyCount}/${expectedPlayers})`}
+            </span>
+            {isLeader && (
+              <div className="flex items-center gap-1">
+                <span className="mr-0.5 text-sky-200/75">Gracze:</span>
+                {[1, 2, 3, 4, 5, 6].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => handleSetExpectedPlayersFromPhone(n)}
+                    className={`h-6 w-6 rounded font-mono text-[11px] font-bold cursor-pointer ${
+                      expectedPlayers === n
+                        ? 'bg-amber-400 text-[#082032]'
+                        : 'border border-white/15 bg-white/5 text-sky-100'
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="flex w-full items-center gap-2">
             <button
               type="button"
               onClick={() => setShowLevels(true)}
               disabled={!wsConnected}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-sm font-semibold text-white hover:bg-white/15 active:scale-[0.99] disabled:opacity-50 cursor-pointer whitespace-nowrap sm:flex-none"
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-sm font-semibold text-white hover:bg-white/15 active:scale-[0.99] disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               <MapIcon className="h-4 w-4 shrink-0 text-sky-300" />
               Plansze ({currentLevel.id}/10)
@@ -851,16 +982,13 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
             <button
               type="button"
               onClick={handleStartFromPhone}
-              disabled={!wsConnected}
-              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 py-3 font-display text-base font-bold text-[#082032] shadow-lg hover:bg-amber-300 active:scale-[0.99] disabled:opacity-50 cursor-pointer whitespace-nowrap sm:flex-none"
+              disabled={!canStartFromPhone}
+              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 py-3 font-display text-base font-bold text-[#082032] shadow-lg hover:bg-amber-300 active:scale-[0.99] disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               <Play className="h-4 w-4 shrink-0 fill-current" />
-              Start
+              {waitingForPlayers ? `Czekam (${readyCount}/${expectedPlayers})` : 'Start'}
             </button>
           </div>
-          <span className="hidden text-xs text-amber-200/85 sm:inline truncate">
-            {snapshot.isDailyMode ? 'Wyzwanie dnia' : currentLevel.name}
-          </span>
         </div>
       )}
 
