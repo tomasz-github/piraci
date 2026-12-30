@@ -2,6 +2,7 @@ import type {
   BreakwaterDef,
   DailyChallengeInfo,
   IslandDef,
+  IsthmusDef,
   LevelDef,
   PortDef,
   ShipState,
@@ -127,25 +128,57 @@ export function getIslandContourFactor(
   const kind = island.shapeKind ?? 'round';
   const a = worldAngle - (island.shapeAngle ?? 0);
   const seed = island.shapeSeed;
-  const micro = Math.sin(a * 3 + seed) * 0.04 + Math.cos(a * 5 - seed * 1.3) * 0.025;
+  const micro =
+    Math.sin(a * 3 + seed) * 0.05 +
+    Math.cos(a * 5 - seed * 1.3) * 0.036 +
+    Math.sin(a * 7 + seed * 0.7) * 0.022;
 
   switch (kind) {
     case 'oval':
-      return clamp(1 + Math.cos(a * 2) * 0.22 + micro, 0.72, 1.28);
-    case 'bean':
-      return clamp(0.98 + Math.cos(a * 2) * 0.2 + Math.sin(a) * 0.12 - Math.cos(a * 3) * 0.06 + micro, 0.68, 1.3);
-    case 'crescent': {
-      // One side carved into a gentle cove, opposite side curves outward
-      const cove = Math.max(0, Math.cos(a)) ** 2 * 0.34;
-      const horns = Math.sin(a * 2) * 0.12;
-      return clamp(1.04 - cove + Math.abs(Math.sin(a)) * 0.12 + horns * 0.2 + micro * 0.7, 0.66, 1.26);
+      return clamp(1 + Math.cos(a * 2) * 0.24 + Math.sin(a * 4 + seed * 0.4) * 0.05 + micro, 0.68, 1.34);
+    case 'bean': {
+      const bay = Math.max(0, Math.sin(a - 0.2)) ** 2 * 0.22;
+      return clamp(1.0 + Math.cos(a * 2) * 0.22 + Math.sin(a) * 0.14 - bay + micro, 0.64, 1.34);
     }
-    case 'ridge':
-      return clamp(0.96 + Math.cos(a * 2) * 0.28 + Math.cos(a * 4) * 0.08 + micro * 0.6, 0.66, 1.34);
-    case 'starfish':
-      return clamp(0.95 + Math.cos(a * 3 + seed * 0.5) * 0.16 + Math.sin(a * 2) * 0.08 + micro * 0.6, 0.74, 1.24);
+    case 'crescent': {
+      // Deep sheltered cove carved into one side with sweeping twin headlands
+      const cove = Math.max(0, Math.cos(a)) ** 2 * 0.44;
+      const horns = Math.abs(Math.sin(a)) * 0.18 + Math.sin(a * 2) * 0.05;
+      return clamp(1.06 - cove + horns + micro * 0.8, 0.6, 1.32);
+    }
+    case 'ridge': {
+      // Elongated rocky spine with jagged side inlets
+      const spine = Math.cos(a * 2) * 0.3 + Math.cos(a * 4) * 0.09;
+      return clamp(0.95 + spine + micro * 0.9, 0.62, 1.36);
+    }
+    case 'starfish': {
+      // Multi-headland silhouette with distinct bays between capes
+      const capes = Math.cos(a * 3 + seed * 0.4) * 0.2 + Math.sin(a * 4 - seed * 0.3) * 0.08;
+      return clamp(0.95 + capes + micro * 0.75, 0.66, 1.32);
+    }
+    case 'lagoon': {
+      // Wide horseshoe bay opening toward shapeAngle with twin embracing peninsulas
+      const mainBay = Math.max(0, Math.cos(a)) ** 3 * 0.48;
+      const backBulge = Math.max(0, -Math.cos(a)) * 0.16;
+      const arms = Math.pow(Math.sin(a), 2) * 0.24;
+      return clamp(1.0 + backBulge + arms - mainBay + micro * 0.7, 0.56, 1.34);
+    }
+    case 'fjord': {
+      // Twin dramatic inlets carved into opposite sides of a broad cliff island
+      const inletA = Math.exp(-Math.pow(Math.sin((a - 0.15) * 0.5) * 3.0, 2)) * 0.42;
+      const inletB = Math.exp(-Math.pow(Math.sin((a + 2.35) * 0.5) * 3.4, 2)) * 0.34;
+      const promontory = Math.cos(a * 3 + 0.5) * 0.12;
+      return clamp(1.08 + promontory - inletA - inletB + micro * 0.7, 0.58, 1.34);
+    }
     default:
-      return clamp(1 + Math.sin(a * 3 + seed) * 0.07 + Math.cos(a * 5 - seed) * 0.045, 0.85, 1.16);
+      return clamp(
+        1 +
+          Math.sin(a * 3 + seed) * 0.085 +
+          Math.cos(a * 5 - seed * 1.3) * 0.05 +
+          Math.sin(a * 7 + seed * 0.5) * 0.025,
+        0.8,
+        1.22,
+      );
   }
 }
 
@@ -250,6 +283,80 @@ export function resolveBreakwaterCollision(
     ship.vz -= 1.45 * vn * nz;
     ship.vx *= 0.8;
     ship.vz *= 0.8;
+    return { collided: true, impactSpeed: Math.abs(vn) };
+  }
+  return { collided: true, impactSpeed: 0 };
+}
+
+export function pointToSegmentDist(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): number {
+  const vx = bx - ax;
+  const vz = bz - az;
+  const lenSq = vx * vx + vz * vz;
+  const t = lenSq > 1e-6 ? clamp(((px - ax) * vx + (pz - az) * vz) / lenSq, 0, 1) : 0;
+  return Math.hypot(px - (ax + vx * t), pz - (az + vz * t));
+}
+
+export function getIsthmusEndpoints(
+  level: Pick<LevelDef, 'islands'>,
+  isthmus: IsthmusDef,
+): { ax: number; az: number; bx: number; bz: number; halfWidth: number } | null {
+  const a = level.islands.find((i) => i.id === isthmus.islandA);
+  const b = level.islands.find((i) => i.id === isthmus.islandB);
+  if (!a || !b) return null;
+  return { ax: a.x, az: a.z, bx: b.x, bz: b.z, halfWidth: isthmus.width * 0.5 };
+}
+
+export function resolveIsthmusCollision(
+  ship: Pick<ShipState, 'x' | 'z' | 'vx' | 'vz'>,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  halfWidth: number,
+  shipRadius = SHIP_RADIUS,
+): { collided: boolean; impactSpeed: number } {
+  const vx = bx - ax;
+  const vz = bz - az;
+  const lenSq = vx * vx + vz * vz;
+  const t = lenSq > 1e-6 ? clamp(((ship.x - ax) * vx + (ship.z - az) * vz) / lenSq, 0, 1) : 0;
+  const cx = ax + vx * t;
+  const cz = az + vz * t;
+  const dx = ship.x - cx;
+  const dz = ship.z - cz;
+  const dist = Math.hypot(dx, dz);
+  const minDist = halfWidth + shipRadius;
+
+  if (dist >= minDist) {
+    return { collided: false, impactSpeed: 0 };
+  }
+
+  let nx = 0;
+  let nz = 1;
+  if (dist > 0.001) {
+    nx = dx / dist;
+    nz = dz / dist;
+  } else if (lenSq > 1e-6) {
+    const len = Math.sqrt(lenSq);
+    nx = -vz / len;
+    nz = vx / len;
+  }
+
+  ship.x = cx + nx * minDist;
+  ship.z = cz + nz * minDist;
+
+  const vn = ship.vx * nx + ship.vz * nz;
+  if (vn < 0) {
+    ship.vx -= 1.42 * vn * nx;
+    ship.vz -= 1.42 * vn * nz;
+    ship.vx *= 0.82;
+    ship.vz *= 0.82;
     return { collided: true, impactSpeed: Math.abs(vn) };
   }
   return { collided: true, impactSpeed: 0 };

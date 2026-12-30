@@ -24,10 +24,12 @@ import {
   clamp,
   computeRaftPositions,
   findNearestUnvisitedPort,
+  getIsthmusEndpoints,
   isInsidePort,
   normalizeAngle,
   resolveBreakwaterCollision,
   resolveIslandCollision,
+  resolveIsthmusCollision,
   resolveSeaBoundary,
   resolveShipPairCollision,
   sanitizeCode,
@@ -306,8 +308,8 @@ function stepRoom(room: RoomState) {
   room.elapsedMs += DT * 1000;
 
   const baseMaxSpeed = isTurbo ? 10.6 : 8.4;
-  const turnRate = 1.65;
-  const accelRate = 11.5;
+  const turnRate = 1.45;
+  const accelRate = 24.0;
 
   const playerList = Array.from(room.players.values());
 
@@ -333,6 +335,12 @@ function stepRoom(room: RoomState) {
       for (const isl of level.islands) {
         resolveIslandCollision(player, isl);
       }
+      if (level.isthmuses) {
+        for (const ist of level.isthmuses) {
+          const ep = getIsthmusEndpoints(level, ist);
+          if (ep) resolveIsthmusCollision(player, ep.ax, ep.az, ep.bx, ep.bz, ep.halfWidth);
+        }
+      }
       if (level.breakwaters) {
         for (const bw of level.breakwaters) {
           resolveBreakwaterCollision(player, bw);
@@ -346,33 +354,44 @@ function stepRoom(room: RoomState) {
     const rawSteer = clamp(player.steerInput, -1, 1);
     const throttle = clamp(player.throttleInput, -0.5, 1);
 
-    // Light rudder smoothing to filter network jitter without adding sluggish lag
-    const rudderRate = player.isKeyboard ? 11.0 : 9.0;
+    // Crisp rudder response with minimal lag so leveling the phone stops turning right away
+    const returningToCenter =
+      Math.abs(rawSteer) < Math.abs(player.actualSteer) || Math.abs(rawSteer) < 0.02;
+    const rudderRate = player.isKeyboard
+      ? returningToCenter
+        ? 22.0
+        : 16.0
+      : returningToCenter
+        ? 24.0
+        : 18.0;
     player.actualSteer += (rawSteer - player.actualSteer) * Math.min(1, rudderRate * DT);
+    if (Math.abs(rawSteer) < 0.02 && Math.abs(player.actualSteer) < 0.03) {
+      player.actualSteer = 0;
+    }
     const steer = player.actualSteer;
 
-    // Smooth steering: tighter radius at relaxed speed, calm max rotation for kids
-    const steerStrength = 0.72 + Math.min(0.28, Math.abs(player.speed) / 10);
+    // Smooth steering: predictable turning radius without spinning out
+    const steerStrength = 0.78 + Math.min(0.22, Math.abs(player.speed) / 10);
     player.angle = normalizeAngle(player.angle - steer * turnRate * steerStrength * DT);
 
-    // Visual roll into turn
-    const targetRoll = -steer * 0.18 * (0.45 + 0.55 * Math.min(1, player.speed / baseMaxSpeed));
-    player.rollAngle += (targetRoll - player.rollAngle) * 5.2 * DT;
+    // Subtle visual roll into turn
+    const targetRoll = -steer * 0.14 * (0.45 + 0.55 * Math.min(1, player.speed / baseMaxSpeed));
+    player.rollAngle += (targetRoll - player.rollAngle) * 7.5 * DT;
 
     const maxSpd = baseMaxSpeed * (player.boostTimer > 0 ? 1.4 : 1.0);
     const desiredSpeed = throttle * maxSpd;
     const fx = Math.sin(player.angle);
     const fz = Math.cos(player.angle);
 
-    // Blend current velocity toward desired forward velocity (smooth nautical drift!)
+    // High keel grip: ship tracks its bow cleanly instead of skating sideways with heavy inertia
     const targetVx = fx * desiredSpeed;
     const targetVz = fz * desiredSpeed;
     const blend = Math.min(1, (accelRate * DT) / Math.max(4, maxSpd));
     player.vx += (targetVx - player.vx) * blend;
     player.vz += (targetVz - player.vz) * blend;
 
-    // Subtle water drag
-    const drag = throttle === 0 ? 0.955 : 0.988;
+    // Clean water drag when coasting
+    const drag = throttle === 0 ? 0.9 : 0.985;
     player.vx *= drag;
     player.vz *= drag;
 
@@ -415,6 +434,28 @@ function stepRoom(room: RoomState) {
           type: 'feedback',
           feedback: { kind: 'bump' },
         });
+      }
+    }
+
+    // Narrow land bridge (isthmus) collisions connecting island pairs
+    if (level.isthmuses) {
+      for (const ist of level.isthmuses) {
+        const ep = getIsthmusEndpoints(level, ist);
+        if (!ep) continue;
+        const res = resolveIsthmusCollision(player, ep.ax, ep.az, ep.bx, ep.bz, ep.halfWidth);
+        if (res.collided && res.impactSpeed > 2.2 && player.bumpTimer <= 0) {
+          player.bumpTimer = 0.4;
+          room.pendingEvents.push({
+            type: 'bump',
+            playerId: player.id,
+            x: player.x,
+            z: player.z,
+          });
+          sendJson(room.playerSockets.get(player.id), {
+            type: 'feedback',
+            feedback: { kind: 'bump' },
+          });
+        }
       }
     }
 
@@ -576,12 +617,30 @@ function stepRoom(room: RoomState) {
     }
   }
 
-  // Check if all active racers finished (8s grace window for brief Wi-Fi drops)
-  const activeRacers = playerList.filter(
-    (p) => p.connected || p.isKeyboard || (p.disconnectedAt !== null && now - p.disconnectedAt < 8000),
-  );
-  if (activeRacers.length > 0 && activeRacers.every((p) => p.finishTimeMs !== null)) {
+  // End the race immediately when the FIRST player visits all ports!
+  if (room.finishedOrder.length >= 1) {
     room.phase = 'finished';
+    const remaining = playerList
+      .filter((p) => p.finishTimeMs === null)
+      .sort((a, b) => {
+        if (b.visitedPortIds.length !== a.visitedPortIds.length) {
+          return b.visitedPortIds.length - a.visitedPortIds.length;
+        }
+        if (b.score !== a.score) return b.score - a.score;
+        return a.lastPortTimeMs - b.lastPortTimeMs;
+      });
+    let nextRank = room.finishedOrder.length + 1;
+    for (const p of remaining) {
+      p.rank = nextRank++;
+      p.stars = 0;
+      p.steerInput = 0;
+      p.actualSteer = 0;
+      p.throttleInput = 0;
+      sendJson(room.playerSockets.get(p.id), {
+        type: 'feedback',
+        feedback: { kind: 'finish', points: 0, rank: p.rank },
+      });
+    }
   }
 
   broadcastRoom(room);

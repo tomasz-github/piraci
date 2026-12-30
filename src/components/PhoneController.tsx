@@ -221,7 +221,11 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
             showFlash('Start!', 'Płyniemy do portów!', '#f59e0b');
           } else if (f.kind === 'finish') {
             triggerVibrate([80, 50, 80, 50, 160]);
-            showFlash(`Meta! ${f.rank ?? 1}. miejsce`, `+${f.points ?? 0} pkt bonusu`, '#fbbf24');
+            if ((f.rank ?? 1) === 1 || (f.points ?? 0) > 0) {
+              showFlash(`Meta! ${f.rank ?? 1}. miejsce`, `+${f.points ?? 0} pkt bonusu`, '#fbbf24');
+            } else {
+              showFlash(`Koniec! ${f.rank ?? 2}. miejsce`, 'Pierwszy kapitan dopłynął do mety', '#38bdf8');
+            }
           }
         }
       };
@@ -265,11 +269,17 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
         targetThrottle = Math.max(targetThrottle, 0.72);
       }
 
-      // Smooth & calm response without twitchiness
-      const alpha = mode === 'tilt' ? 0.3 : 0.46;
+      // Snappy response with minimal inertia — especially when leveling the phone back to center!
+      const isReturningToCenter =
+        Math.abs(targetSteer) < Math.abs(smoothedRef.current.steer) || targetSteer === 0;
+      const alpha =
+        mode === 'tilt' ? (isReturningToCenter ? 0.68 : 0.48) : isReturningToCenter ? 0.72 : 0.56;
       smoothedRef.current.steer += (targetSteer - smoothedRef.current.steer) * alpha;
-      smoothedRef.current.throttle += (targetThrottle - smoothedRef.current.throttle) * (mode === 'tilt' ? 0.32 : 0.5);
-      if (Math.abs(smoothedRef.current.steer) < 0.008 && targetSteer === 0) smoothedRef.current.steer = 0;
+      smoothedRef.current.throttle +=
+        (targetThrottle - smoothedRef.current.throttle) * (mode === 'tilt' ? 0.52 : 0.6);
+      if (Math.abs(smoothedRef.current.steer) < 0.025 && Math.abs(targetSteer) < 0.025) {
+        smoothedRef.current.steer = 0;
+      }
 
       const steer = smoothedRef.current.steer;
       const throttle = smoothedRef.current.throttle;
@@ -317,7 +327,7 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
         dSpeedDeg = rawGamma - calibrationRef.current.gamma;
       }
 
-      // Balanced gentle curve: small deadzone (3.5°), full turn at 28°, slight softening near center
+      // Calm, kid-friendly tilt curve: generous deadzone (7.5°), gentle full turn at 48°, softer cap (0.76)
       const applySoftCurve = (deg: number, dz: number, maxDeg: number, power: number) => {
         if (Math.abs(deg) <= dz) return 0;
         const sign = deg > 0 ? 1 : -1;
@@ -325,14 +335,14 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
         return sign * Math.pow(norm, power);
       };
 
-      const steer = applySoftCurve(dSteerDeg, 4.5, 32, 1.25) * 0.95;
-      // Tilt forward (phone top away from player -> beta decreases) = faster!
+      const steer = applySoftCurve(dSteerDeg, 7.5, 48, 1.45) * 0.76;
+      // Tilt forward (phone top away from player -> beta decreases) = gently faster; keep steady in autoSail
       const tiltForward = -dSpeedDeg;
       const throttle = autoSail
-        ? tiltForward < -18
-          ? -0.25
-          : Math.min(0.95, Math.max(0.55, 0.72 + tiltForward / 55))
-        : applySoftCurve(tiltForward, 5, 30, 1.2);
+        ? tiltForward < -28
+          ? -0.2
+          : Math.min(0.88, Math.max(0.58, 0.72 + tiltForward / 90))
+        : applySoftCurve(tiltForward, 7, 38, 1.3);
 
       controlRef.current.steer = steer;
       controlRef.current.throttle = throttle;
@@ -393,6 +403,9 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
       gamma: rawTiltRef.current.gamma,
       hasBaseline: true,
     };
+    controlRef.current.steer = 0;
+    smoothedRef.current.steer = 0;
+    setSteerUi(0);
     triggerVibrate(35);
     showFlash('Wyzerowano pion!', 'Trzymaj wygodnie telefon', '#38bdf8');
   };

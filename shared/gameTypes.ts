@@ -6,7 +6,15 @@ export type DailyModifierId = 'turbo_wind' | 'golden_order' | 'calm_bonus' | 'fa
 
 export type GamePhase = 'lobby' | 'countdown' | 'racing' | 'finished';
 
-export type IslandShapeKind = 'round' | 'oval' | 'bean' | 'crescent' | 'ridge' | 'starfish';
+export type IslandShapeKind =
+  | 'round'
+  | 'oval'
+  | 'bean'
+  | 'crescent'
+  | 'ridge'
+  | 'starfish'
+  | 'lagoon'
+  | 'fjord';
 
 export interface IslandDef {
   id: string;
@@ -28,6 +36,13 @@ export interface BreakwaterDef {
   length: number;
   width: number;
   beaconColor?: 'red' | 'green';
+}
+
+export interface IsthmusDef {
+  id: string;
+  islandA: string;
+  islandB: string;
+  width: number;
 }
 
 export interface PortDef {
@@ -85,6 +100,7 @@ export interface LevelDef {
   whirlpools: WhirlpoolDef[];
   rafts: RaftDef[];
   breakwaters?: BreakwaterDef[];
+  isthmuses?: IsthmusDef[];
 }
 
 export interface DailyChallengeInfo {

@@ -3,6 +3,7 @@ import type {
   BoostDef,
   BreakwaterDef,
   IslandDef,
+  IsthmusDef,
   MapTheme,
   PortDef,
   ShipState,
@@ -1005,9 +1006,9 @@ function buildMiniTown(
   }
 
   // Ring of charming town buildings fitted strictly inside the island contour!
-  const buildingCount = island.radius >= 7.0 ? 5 : 4;
+  const buildingCount = island.radius >= 8.4 ? 6 : island.radius >= 7.0 ? 5 : 4;
   for (let i = 0; i < buildingCount; i++) {
-    const a = (i * Math.PI * 2) / buildingCount + rng() * 0.25;
+    const a = (i * Math.PI * 2) / buildingCount + rng() * 0.22;
     const contourR = getIslandContourRadius(a, island);
     const dist = Math.min(contourR * 0.48, Math.max(2.35, plazaR * 0.96));
     const bx = Math.cos(a) * dist;
@@ -1037,6 +1038,38 @@ function buildMiniTown(
     prop.position.set(bx, surfaceY, bz);
     prop.rotation.y = Math.atan2(-bx, -bz) + (rng() - 0.5) * 0.35;
     town.add(prop);
+
+    // Tiny street crate/barrel beside each house for lived-in diorama detail
+    if (i % 2 === 0) {
+      const ca = a + 0.22;
+      const cd = Math.max(1.2, dist - 0.55);
+      const barrel = new THREE.Mesh(mats.geos.barrel, mats.darkWoodMat);
+      barrel.scale.setScalar(0.85);
+      barrel.position.set(Math.cos(ca) * cd, surfaceY + 0.2, Math.sin(ca) * cd);
+      town.add(barrel);
+      const crate = new THREE.Mesh(mats.geos.box, mats.woodDeckMat);
+      crate.scale.set(0.36, 0.3, 0.36);
+      crate.position.set(Math.cos(ca) * cd + 0.32, surfaceY + 0.15, Math.sin(ca) * cd - 0.2);
+      crate.rotation.y = rng();
+      town.add(crate);
+    }
+  }
+
+  // Warm town square lantern posts flanking the plaza
+  const lampCount = island.radius >= 8.0 ? 4 : 2;
+  for (let l = 0; l < lampCount; l++) {
+    const la = (l * Math.PI * 2) / lampCount + Math.PI / 4;
+    const ld = plazaR * 0.88;
+    const lp = new THREE.Group();
+    const pole = new THREE.Mesh(mats.geos.cyl8, mats.ironMat);
+    pole.scale.set(0.08, 1.25, 0.08);
+    pole.position.y = 0.62;
+    const bulb = new THREE.Mesh(mats.geos.sphere8, mats.glowAmberMat);
+    bulb.scale.setScalar(0.24);
+    bulb.position.y = 1.32;
+    lp.add(pole, bulb);
+    lp.position.set(Math.cos(la) * ld, surfaceY + 0.06, Math.sin(la) * ld);
+    town.add(lp);
   }
 
   return town;
@@ -1422,8 +1455,9 @@ export function buildIslandMesh(
   const blades: THREE.Group[] = [];
   const banners: THREE.Mesh[] = [];
 
-  // Contour-matched shoal water glow (CircleGeometry rotated -PI/2 around X: worldAngle = atan2(-y, x))
-  const shoalGeo = new THREE.CircleGeometry(island.radius * 1.4, 28);
+  // Contour-matched shoal water glow (high-resolution 48 segments for crisp bays & headlands!)
+  const contourSegs = 48;
+  const shoalGeo = new THREE.CircleGeometry(island.radius * 1.42, contourSegs);
   const posS = shoalGeo.attributes.position;
   for (let i = 0; i < posS.count; i++) {
     const sx = posS.getX(i);
@@ -1441,9 +1475,9 @@ export function buildIslandMesh(
   shoal.position.y = -0.18;
   group.add(shoal);
 
-  // Contour-matched animated shoreline foam band
+  // Contour-matched animated shoreline foam band (48 segments)
   const foamShape = new THREE.Shape();
-  const foamSteps = 32;
+  const foamSteps = 48;
   for (let s = 0; s <= foamSteps; s++) {
     const a = (s / foamSteps) * Math.PI * 2;
     const r = getIslandContourRadius(a, island) * 1.15;
@@ -1478,7 +1512,7 @@ export function buildIslandMesh(
   group.add(foamRing);
 
   // Beach skirt strictly sculpted along getIslandContourRadius (matches server collision!)
-  const beachGeo = new THREE.CylinderGeometry(island.radius * 0.9, island.radius * 1.04, 1.15, 28);
+  const beachGeo = new THREE.CylinderGeometry(island.radius * 0.9, island.radius * 1.04, 1.15, contourSegs);
   const posB = beachGeo.attributes.position;
   for (let i = 0; i < posB.count; i++) {
     const x = posB.getX(i);
@@ -1496,9 +1530,28 @@ export function buildIslandMesh(
   beach.receiveShadow = true;
   group.add(beach);
 
+  // Subtle wet-sand / pebble coastal ledge ring tucked around outer shoreline
+  const ledgeGeo = new THREE.CylinderGeometry(island.radius * 0.92, island.radius * 0.98, 0.36, contourSegs);
+  const posL = ledgeGeo.attributes.position;
+  for (let i = 0; i < posL.count; i++) {
+    const x = posL.getX(i);
+    const z = posL.getZ(i);
+    const dist = Math.hypot(x, z);
+    if (dist < 0.001) continue;
+    const angle = Math.atan2(z, x);
+    const factor = getIslandContourRadius(angle, island) / island.radius;
+    posL.setX(i, x * factor);
+    posL.setZ(i, z * factor);
+  }
+  ledgeGeo.computeVertexNormals();
+  const ledge = new THREE.Mesh(ledgeGeo, mats.rockMat);
+  ledge.position.y = 0.02;
+  ledge.receiveShadow = true;
+  group.add(ledge);
+
   // Sculpted grass plateau following the same island shape
   const grassH = 1.5 + island.height * 0.3;
-  const grassGeo = new THREE.CylinderGeometry(island.radius * 0.72, island.radius * 0.85, grassH, 28);
+  const grassGeo = new THREE.CylinderGeometry(island.radius * 0.74, island.radius * 0.86, grassH, contourSegs);
   const posG = grassGeo.attributes.position;
   for (let i = 0; i < posG.count; i++) {
     const x = posG.getX(i);
@@ -1518,53 +1571,303 @@ export function buildIslandMesh(
 
   const surfaceY = 0.5 + grassH;
 
-  // Contour-fitted shoreline boulders
-  for (let i = 0; i < 6; i++) {
-    const a = (i * Math.PI * 2) / 6 + rng() * 0.5;
-    const dist = getIslandContourRadius(a, island) * (0.78 + rng() * 0.14);
+  // Inner terraced hill step on large islands for rich vertical silhouette!
+  if (island.radius >= 7.2) {
+    const hillGeo = new THREE.CylinderGeometry(island.radius * 0.36, island.radius * 0.52, 0.78, 32);
+    const posH = hillGeo.attributes.position;
+    for (let i = 0; i < posH.count; i++) {
+      const x = posH.getX(i);
+      const z = posH.getZ(i);
+      const dist = Math.hypot(x, z);
+      if (dist < 0.001) continue;
+      const angle = Math.atan2(z, x);
+      const factor = 0.88 + 0.16 * (getIslandContourRadius(angle, island) / island.radius);
+      posH.setX(i, x * factor);
+      posH.setZ(i, z * factor);
+    }
+    hillGeo.computeVertexNormals();
+    const hill = new THREE.Mesh(hillGeo, mats.grassMat);
+    hill.position.y = surfaceY + 0.14;
+    hill.receiveShadow = true;
+    group.add(hill);
+  }
+
+  // Analyze contour peaks (headlands) and troughs (deep sheltered bays!)
+  let deepestBayAngle = 0;
+  let deepestBayR = Infinity;
+  let tallestCapeAngle = 0;
+  let tallestCapeR = -Infinity;
+  for (let k = 0; k < 24; k++) {
+    const a = (k / 24) * Math.PI * 2;
+    const r = getIslandContourRadius(a, island);
+    if (r < deepestBayR) {
+      deepestBayR = r;
+      deepestBayAngle = a;
+    }
+    if (r > tallestCapeR) {
+      tallestCapeR = r;
+      tallestCapeAngle = a;
+    }
+  }
+
+  // Contour-fitted shoreline boulders (more dense & dramatic on larger islands)
+  const boulderCount = island.radius >= 8.0 ? 11 : island.radius >= 6.6 ? 9 : 7;
+  for (let i = 0; i < boulderCount; i++) {
+    const a = (i * Math.PI * 2) / boulderCount + rng() * 0.45;
+    const dist = getIslandContourRadius(a, island) * (0.76 + rng() * 0.16);
     const rock = new THREE.Mesh(mats.geos.rock, mats.rockMat);
-    const sc = 0.75 + rng() * 0.65;
-    rock.scale.set(sc, sc * 0.72, sc);
-    rock.position.set(Math.cos(a) * dist, 0.54, Math.sin(a) * dist);
+    const sc = 0.65 + rng() * 0.78;
+    rock.scale.set(sc, sc * (0.58 + rng() * 0.3), sc * (0.85 + rng() * 0.3));
+    rock.position.set(Math.cos(a) * dist, 0.48 + rng() * 0.16, Math.sin(a) * dist);
     rock.rotation.set(rng(), rng(), rng());
     group.add(rock);
   }
 
-  // Theme shoreline micro-details (pooled!)
-  if (theme === 'tropical') {
-    for (let c = 0; c < 5; c++) {
-      const ca = rng() * Math.PI * 2;
-      const cd = getIslandContourRadius(ca, island) * (1.08 + rng() * 0.2);
-      const coral = new THREE.Mesh(mats.geos.rock, mats.coralMats[c % mats.coralMats.length]);
-      coral.scale.set(0.52, 0.28, 0.52);
-      coral.position.set(Math.cos(ca) * cd, -0.04, Math.sin(ca) * cd);
-      group.add(coral);
-    }
-  } else if (theme === 'greek') {
-    for (let aIdx = 0; aIdx < 3; aIdx++) {
-      const aa = rng() * Math.PI * 2;
-      const ad = getIslandContourRadius(aa, island) * 0.58;
-      const amphora = new THREE.Mesh(mats.geos.amphora, mats.amphoraMat);
-      amphora.position.set(Math.cos(aa) * ad, surfaceY + 0.25, Math.sin(aa) * ad);
-      group.add(amphora);
+  // Rocky headland cliff outcrop at the most prominent cape!
+  const capeX = Math.cos(tallestCapeAngle) * (tallestCapeR * 0.88);
+  const capeZ = Math.sin(tallestCapeAngle) * (tallestCapeR * 0.88);
+  const capeCliff = new THREE.Mesh(mats.geos.rock, mats.rockMat);
+  capeCliff.scale.set(1.85, 1.55, 1.65);
+  capeCliff.position.set(capeX, 0.92, capeZ);
+  capeCliff.rotation.set(0.2, tallestCapeAngle, 0.15);
+  capeCliff.castShadow = true;
+  group.add(capeCliff);
+  const capeStone = new THREE.Mesh(mats.geos.rock, mats.rockMat);
+  capeStone.scale.set(1.05, 0.85, 1.0);
+  capeStone.position.set(capeX * 1.06, 0.32, capeZ * 1.06);
+  group.add(capeStone);
+
+  // Coastal shrubs, wildflowers, and small stone/wood clusters across the plateau
+  const shrubCount = island.radius >= 8.0 ? 12 : island.radius >= 6.8 ? 9 : 6;
+  for (let s = 0; s < shrubCount; s++) {
+    const sa = (s * Math.PI * 2) / shrubCount + rng() * 0.5;
+    const sr = getIslandContourRadius(sa, island) * (0.42 + rng() * 0.3);
+    const sx = Math.cos(sa) * sr;
+    const sz = Math.sin(sa) * sr;
+    const useFlower =
+      (theme === 'tropical' && s % 3 === 0) ||
+      (theme === 'greek' && s % 3 === 0) ||
+      (theme === 'medieval' && s % 4 === 0);
+    const mat = useFlower
+      ? theme === 'medieval'
+        ? mats.goldMat
+        : mats.bougainvilleaMat
+      : theme === 'greek'
+        ? mats.oliveLeafMat
+        : theme === 'medieval'
+          ? mats.pineLightMat
+          : mats.oakLightMat;
+    const bush = new THREE.Mesh(mats.geos.rock, mat);
+    const bsc = useFlower ? 0.34 + rng() * 0.18 : 0.45 + rng() * 0.32;
+    bush.scale.set(bsc, bsc * 0.68, bsc);
+    bush.position.set(sx, surfaceY + bsc * 0.16, sz);
+    bush.rotation.set(rng(), rng(), rng());
+    group.add(bush);
+  }
+
+  // Stepping-stone beach path rising toward the island center along the sheltered bay side
+  for (let p = 0; p < 4; p++) {
+    const t = 0.38 + p * 0.13;
+    const pd = getIslandContourRadius(deepestBayAngle, island) * t;
+    const stone = new THREE.Mesh(mats.geos.cyl8, mats.plazaMat);
+    stone.scale.set(0.72 + (p % 2) * 0.16, 0.12, 0.56);
+    stone.position.set(
+      Math.cos(deepestBayAngle) * pd + (rng() - 0.5) * 0.35,
+      p === 3 ? 0.85 : surfaceY + 0.03,
+      Math.sin(deepestBayAngle) * pd + (rng() - 0.5) * 0.35,
+    );
+    stone.rotation.y = deepestBayAngle + rng() * 0.6;
+    group.add(stone);
+  }
+
+  // Small perimeter wooden fence / stone garden wall arc facing the cove
+  const wallArcCount = island.radius >= 7.2 ? 5 : 3;
+  for (let w = 0; w < wallArcCount; w++) {
+    const wa = deepestBayAngle + (w - (wallArcCount - 1) * 0.5) * 0.24;
+    const wd = getIslandContourRadius(wa, island) * 0.68;
+    const wx = Math.cos(wa) * wd;
+    const wz = Math.sin(wa) * wd;
+    if (theme === 'tropical') {
+      const post = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
+      post.scale.set(0.14, 0.62, 0.14);
+      post.position.set(wx, surfaceY + 0.28, wz);
+      group.add(post);
+      if (w < wallArcCount - 1) {
+        const rail = new THREE.Mesh(mats.geos.box, mats.woodDeckMat);
+        rail.scale.set(0.95, 0.12, 0.1);
+        rail.position.set(wx, surfaceY + 0.42, wz);
+        rail.rotation.y = -wa + Math.PI / 2;
+        group.add(rail);
+      }
+    } else {
+      const wall = new THREE.Mesh(mats.geos.box, theme === 'greek' ? mats.marbleMat : mats.stoneMat);
+      wall.scale.set(1.05, 0.5, 0.28);
+      wall.position.set(wx, surfaceY + 0.22, wz);
+      wall.rotation.y = -wa + Math.PI / 2;
+      group.add(wall);
     }
   }
 
-  // Docked rowboat fitted outside organic shoreline
-  if (island.radius >= 6.0) {
+  // Theme shoreline & plateau micro-details (pooled!)
+  if (theme === 'tropical') {
+    for (let c = 0; c < 8; c++) {
+      const ca = rng() * Math.PI * 2;
+      const cd = getIslandContourRadius(ca, island) * (1.06 + rng() * 0.2);
+      const coral = new THREE.Mesh(mats.geos.rock, mats.coralMats[c % mats.coralMats.length]);
+      coral.scale.set(0.45 + rng() * 0.25, 0.26, 0.45 + rng() * 0.25);
+      coral.position.set(Math.cos(ca) * cd, -0.04, Math.sin(ca) * cd);
+      group.add(coral);
+    }
+    // Starfish & seashells scattered along warm sandy beach
+    for (let sh = 0; sh < 5; sh++) {
+      const sha = rng() * Math.PI * 2;
+      const shd = getIslandContourRadius(sha, island) * 0.9;
+      const shell = new THREE.Mesh(mats.geos.sphere8, mats.coralMats[(sh + 1) % mats.coralMats.length]);
+      shell.scale.set(0.32, 0.14, 0.32);
+      shell.position.set(Math.cos(sha) * shd, 0.78, Math.sin(sha) * shd);
+      group.add(shell);
+    }
+    // Beach campfire with log seats on larger tropical islands
+    if (island.radius >= 7.0) {
+      const fa = deepestBayAngle + 0.35;
+      const fd = getIslandContourRadius(fa, island) * 0.58;
+      const camp = buildCampfire(mats);
+      camp.position.set(Math.cos(fa) * fd, surfaceY, Math.sin(fa) * fd);
+      group.add(camp);
+      [-0.65, 0.65].forEach((offset) => {
+        const log = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
+        log.scale.set(0.24, 0.85, 0.24);
+        log.rotation.z = Math.PI / 2;
+        log.rotation.y = fa;
+        log.position.set(
+          Math.cos(fa) * fd + Math.cos(fa + Math.PI / 2) * offset,
+          surfaceY + 0.12,
+          Math.sin(fa) * fd + Math.sin(fa + Math.PI / 2) * offset,
+        );
+        group.add(log);
+      });
+    }
+  } else if (theme === 'medieval') {
+    // Timber firewood stacks, mossy boulders & glowing harbor brazier near cove
+    const ba = deepestBayAngle - 0.3;
+    const bd = getIslandContourRadius(ba, island) * 0.62;
+    const brazier = new THREE.Group();
+    const stand = new THREE.Mesh(mats.geos.cyl8, mats.ironMat);
+    stand.scale.set(0.45, 0.55, 0.45);
+    stand.position.y = 0.28;
+    const flame = new THREE.Mesh(mats.geos.cone8, mats.emberMat);
+    flame.scale.set(0.38, 0.52, 0.38);
+    flame.position.y = 0.76;
+    brazier.add(stand, flame);
+    brazier.position.set(Math.cos(ba) * bd, surfaceY, Math.sin(ba) * bd);
+    group.add(brazier);
+
+    for (let st = 0; st < 4; st++) {
+      const sa = rng() * Math.PI * 2;
+      const sd = getIslandContourRadius(sa, island) * 0.64;
+      const stump = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
+      stump.scale.set(0.4, 0.32, 0.4);
+      stump.position.set(Math.cos(sa) * sd, surfaceY + 0.14, Math.sin(sa) * sd);
+      group.add(stump);
+    }
+    // Small roofed stone well on bigger medieval islands
+    if (island.radius >= 7.0) {
+      const wa = deepestBayAngle + 0.4;
+      const wd = getIslandContourRadius(wa, island) * 0.55;
+      const well = new THREE.Group();
+      const rim = new THREE.Mesh(mats.geos.cyl10, mats.stoneMat);
+      rim.scale.set(0.95, 0.55, 0.95);
+      rim.position.y = 0.28;
+      const wWater = new THREE.Mesh(mats.geos.cyl10, mats.waterDiscMat);
+      wWater.scale.set(0.68, 0.1, 0.68);
+      wWater.position.y = 0.5;
+      const wRoof = new THREE.Mesh(mats.geos.cone8, mats.roofRedMat);
+      wRoof.scale.set(1.25, 0.62, 1.25);
+      wRoof.position.y = 1.45;
+      [-0.38, 0.38].forEach((px) => {
+        const p = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
+        p.scale.set(0.08, 0.85, 0.08);
+        p.position.set(px, 0.9, 0);
+        well.add(p);
+      });
+      well.add(rim, wWater, wRoof);
+      well.position.set(Math.cos(wa) * wd, surfaceY, Math.sin(wa) * wd);
+      group.add(well);
+    }
+  } else {
+    // Greek terracotta amphora clusters, fallen marble column drums & pergola
+    for (let aIdx = 0; aIdx < 6; aIdx++) {
+      const aa = rng() * Math.PI * 2;
+      const ad = getIslandContourRadius(aa, island) * (0.48 + rng() * 0.22);
+      const amphora = new THREE.Mesh(mats.geos.amphora, mats.amphoraMat);
+      amphora.scale.setScalar(0.9 + rng() * 0.35);
+      amphora.position.set(Math.cos(aa) * ad, surfaceY + 0.24, Math.sin(aa) * ad);
+      group.add(amphora);
+    }
+    // Fallen fluted marble drum & bench near shoreline overlook
+    const fa = tallestCapeAngle + 0.6;
+    const fd = getIslandContourRadius(fa, island) * 0.6;
+    const drum = new THREE.Mesh(mats.geos.cyl10, mats.marbleMat);
+    drum.scale.set(0.58, 1.1, 0.58);
+    drum.rotation.z = Math.PI / 2;
+    drum.rotation.y = fa;
+    drum.position.set(Math.cos(fa) * fd, surfaceY + 0.26, Math.sin(fa) * fd);
+    group.add(drum);
+    // Bougainvillea-draped pergola arch on larger Greek islands
+    if (island.radius >= 7.0) {
+      const pa = deepestBayAngle + 0.35;
+      const pd = getIslandContourRadius(pa, island) * 0.56;
+      const perg = new THREE.Group();
+      [-0.65, 0.65].forEach((px) => {
+        const col = new THREE.Mesh(mats.geos.cyl8, mats.marbleMat);
+        col.scale.set(0.16, 1.25, 0.16);
+        col.position.set(px, 0.62, 0);
+        perg.add(col);
+      });
+      const beam = new THREE.Mesh(mats.geos.box, mats.woodDeckMat);
+      beam.scale.set(1.7, 0.12, 0.85);
+      beam.position.y = 1.28;
+      const vine = new THREE.Mesh(mats.geos.rock, mats.bougainvilleaMat);
+      vine.scale.set(1.1, 0.38, 0.72);
+      vine.position.y = 1.42;
+      perg.add(beam, vine);
+      perg.position.set(Math.cos(pa) * pd, surfaceY, Math.sin(pa) * pd);
+      perg.rotation.y = -pa + Math.PI / 2;
+      group.add(perg);
+    }
+  }
+
+  // Docked fishing skiff with tiny oars tucked right inside the deepest bay/cove!
+  if (island.radius >= 5.6) {
     const rb = new THREE.Group();
     const rbHull = new THREE.Mesh(mats.geos.box, mats.woodDeckMat);
-    rbHull.scale.set(0.75, 0.28, 1.55);
+    rbHull.scale.set(0.76, 0.28, 1.62);
     rbHull.position.y = 0.14;
     const rbSeat = new THREE.Mesh(mats.geos.box, mats.darkWoodMat);
-    rbSeat.scale.set(0.68, 0.08, 0.26);
+    rbSeat.scale.set(0.68, 0.08, 0.28);
     rbSeat.position.y = 0.28;
-    rb.add(rbHull, rbSeat);
-    const ba = rng() * Math.PI * 2;
-    const bd = getIslandContourRadius(ba, island) + 1.05;
-    rb.position.set(Math.cos(ba) * bd, 0.05, Math.sin(ba) * bd);
-    rb.rotation.y = ba + Math.PI / 2;
+    const rbMast = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
+    rbMast.scale.set(0.08, 0.85, 0.08);
+    rbMast.position.set(0, 0.56, 0.2);
+    const rbRoll = new THREE.Mesh(mats.geos.box, mats.sailClothMat);
+    rbRoll.scale.set(0.6, 0.14, 0.16);
+    rbRoll.position.set(0, 0.36, -0.35);
+    rb.add(rbHull, rbSeat, rbMast, rbRoll);
+    const bd = getIslandContourRadius(deepestBayAngle, island) + 0.75;
+    rb.position.set(Math.cos(deepestBayAngle) * bd, 0.05, Math.sin(deepestBayAngle) * bd);
+    rb.rotation.y = deepestBayAngle + Math.PI / 2;
     group.add(rb);
+  }
+
+  // Tiny offshore sea-stack rock pair tucked just off the island's rocky flank
+  if (island.radius >= 6.8) {
+    const sa = tallestCapeAngle + 0.28;
+    const sd = getIslandContourRadius(sa, island) + 0.82;
+    const stack = new THREE.Mesh(mats.geos.rock, mats.rockMat);
+    stack.scale.set(0.65, 1.1, 0.65);
+    stack.position.set(Math.cos(sa) * sd, 0.28, Math.sin(sa) * sd);
+    stack.rotation.set(0.2, sa, -0.1);
+    group.add(stack);
   }
 
   // Primary landmarks + charming mini-towns!
@@ -1577,7 +1880,7 @@ export function buildIslandMesh(
 
   if (island.variant === 'lighthouse') {
     const lh = buildLighthouseTower(theme, mats);
-    lh.group.position.set(0, surfaceY, 0);
+    lh.group.position.set(0, surfaceY + (island.radius >= 7.2 ? 0.5 : 0), 0);
     group.add(lh.group);
     beams.push(lh.beam);
     if (hasMiniTown) {
@@ -1603,14 +1906,14 @@ export function buildIslandMesh(
   } else if (theme === 'medieval') {
     if (island.variant === 'castle') {
       const castle = buildMedievalCastle(mats);
-      castle.group.position.set(0, surfaceY, 0);
-      castle.group.scale.setScalar(0.9);
+      castle.group.position.set(0, surfaceY + (island.radius >= 7.2 ? 0.45 : 0), 0);
+      castle.group.scale.setScalar(island.radius >= 8.0 ? 0.96 : 0.9);
       group.add(castle.group);
       if (castle.banner) banners.push(castle.banner);
       group.add(buildMiniTown(island, theme, mats, surfaceY, rng, true));
     } else if (island.variant === 'village') {
       const wm = buildWindmill(mats);
-      wm.group.position.set(0, surfaceY, 0);
+      wm.group.position.set(0, surfaceY + (island.radius >= 7.2 ? 0.45 : 0), 0);
       wm.group.rotation.y = rng() * Math.PI;
       group.add(wm.group);
       blades.push(wm.blades);
@@ -1625,8 +1928,8 @@ export function buildIslandMesh(
   } else {
     if (island.variant === 'temple') {
       const temple = buildGreekTemple(mats);
-      temple.position.set(0, surfaceY, 0);
-      temple.scale.setScalar(0.86);
+      temple.position.set(0, surfaceY + (island.radius >= 7.2 ? 0.45 : 0), 0);
+      temple.scale.setScalar(island.radius >= 7.8 ? 0.92 : 0.86);
       temple.rotation.y = rng() * 0.8 - 0.4;
       group.add(temple);
       group.add(buildMiniTown(island, theme, mats, surfaceY, rng, true));
@@ -1646,15 +1949,17 @@ export function buildIslandMesh(
   }
 
   // Lush groves of detailed theme trees positioned strictly along the organic rim
-  const treeCount = island.variant === 'rock' ? 3 : island.radius >= 7.0 ? 8 : 6;
+  const treeCount =
+    island.variant === 'rock' ? 4 : island.radius >= 8.2 ? 11 : island.radius >= 7.0 ? 9 : 6;
   for (let i = 0; i < treeCount; i++) {
-    const a = (i * Math.PI * 2) / treeCount + rng() * 0.42;
-    const dist = getIslandContourRadius(a, island) * (0.56 + rng() * 0.14);
+    const a = (i * Math.PI * 2) / treeCount + rng() * 0.36;
+    const dist = getIslandContourRadius(a, island) * (0.56 + rng() * 0.16);
     let tree: THREE.Group;
     if (theme === 'tropical') tree = buildPalmTree(rng, mats);
     else if (theme === 'medieval') tree = i % 2 === 0 ? buildPineTree(rng, mats) : buildOakTree(rng, mats);
     else tree = i % 2 === 0 ? buildCypressTree(rng, mats) : buildOliveTree(rng, mats);
     tree.position.set(Math.cos(a) * dist, surfaceY - 0.14, Math.sin(a) * dist);
+    tree.scale.setScalar(0.84 + rng() * 0.3);
     group.add(tree);
   }
 
@@ -1692,9 +1997,9 @@ export function buildBreakwaterMesh(bw: BreakwaterDef, mats: ThemeMaterials): TH
   g.add(parapet);
 
   // Protective armor boulders along jetty flanks
-  const boulderSteps = Math.max(2, Math.floor(bw.length / 1.9));
+  const boulderSteps = Math.max(3, Math.floor(bw.length / 2.0));
   for (let i = 0; i < boulderSteps; i++) {
-    const t = -bw.length * 0.44 + (i / Math.max(1, boulderSteps - 1)) * bw.length * 0.88;
+    const t = -bw.length * 0.45 + (i / Math.max(1, boulderSteps - 1)) * bw.length * 0.9;
     [-1, 1].forEach((side) => {
       const rock = new THREE.Mesh(mats.geos.rock, mats.rockMat);
       const sc = 0.65 + ((i * 7 + (side > 0 ? 3 : 1)) % 4) * 0.14;
@@ -1723,13 +2028,319 @@ export function buildBreakwaterMesh(bw: BreakwaterDef, mats: ThemeMaterials): TH
   capHat.position.set(0, 2.86, tipZ);
   g.add(capHat);
 
-  // Subtle wooden mooring bollards along breakwater
-  [-bw.length * 0.3, 0].forEach((bz) => {
+  // Evenly spaced wooden mooring bollards along breakwater deck
+  const bollardCount = Math.max(2, Math.floor(bw.length / 3.6));
+  for (let i = 0; i < bollardCount; i++) {
+    const bz = -bw.length * 0.36 + (i / Math.max(1, bollardCount - 1)) * (bw.length * 0.68);
     const bollard = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
     bollard.scale.set(0.22, 0.38, 0.22);
     bollard.position.set(bw.width * 0.32, 1.04, bz);
     g.add(bollard);
+  }
+
+  return g;
+}
+
+// ---------------------------------------------------------------------------
+// Narrow Organic Land Bridge (Isthmus) Connecting Two Islands
+// ---------------------------------------------------------------------------
+
+export function buildIsthmusMesh(
+  islandA: IslandDef,
+  islandB: IslandDef,
+  isthmus: IsthmusDef,
+  theme: MapTheme,
+  mats: ThemeMaterials,
+): THREE.Group {
+  const seed = islandA.shapeSeed * 31 + islandB.shapeSeed * 17 + isthmus.id.charCodeAt(0) * 13;
+  const rng = mulberry32(seed);
+  const g = new THREE.Group();
+
+  const mx = (islandA.x + islandB.x) * 0.5;
+  const mz = (islandA.z + islandB.z) * 0.5;
+  const dx = islandB.x - islandA.x;
+  const dz = islandB.z - islandA.z;
+  const totalLen = Math.hypot(dx, dz);
+  const yaw = Math.atan2(dx, dz); // local +Z runs from islandA toward islandB
+
+  g.position.set(mx, 0, mz);
+  g.rotation.y = yaw;
+
+  const halfL = totalLen * 0.5;
+  const halfW = isthmus.width * 0.5;
+  const angAB = Math.atan2(dz, dx);
+  const angBA = Math.atan2(-dz, -dx);
+  const rA = getIslandContourRadius(angAB, islandA);
+  const rB = getIslandContourRadius(angBA, islandB);
+  const zStart = -halfL + rA * 0.72;
+  const zEnd = halfL - rB * 0.72;
+  const exposedSpan = Math.max(2.0, zEnd - zStart);
+
+  // Subtle organic curve so the spit never reads like a ruler-straight causeway
+  const curveAmp = Math.min(0.42, halfW * 0.28);
+  const curvePhase = rng() * Math.PI * 2;
+  const curveFreq = rng() > 0.5 ? 2.0 : 1.0;
+  const getCenterX = (u: number) => {
+    const env = Math.sin(u * Math.PI);
+    return env * Math.sin(u * Math.PI * curveFreq + curvePhase) * curveAmp;
+  };
+
+  // Smooth scalloped polygon contour along the entire spit with asymmetric bays & coves
+  const segs = 28;
+  const leftAmpA = rng() * Math.PI * 2;
+  const leftAmpB = rng() * Math.PI * 2;
+  const rightAmpA = rng() * Math.PI * 2;
+  const rightAmpB = rng() * Math.PI * 2;
+  const sideBias = (rng() - 0.5) * 0.22;
+
+  const makeOrganicShape = (
+    extraW: number,
+    waistPinch: number,
+    flareEnds: number,
+    lobeAmp: number,
+    minW: number,
+  ) => {
+    const shape = new THREE.Shape();
+    const leftPts: Array<[number, number]> = [];
+    const rightPts: Array<[number, number]> = [];
+    for (let i = 0; i <= segs; i++) {
+      const u = i / segs;
+      const z = -halfL + u * totalLen;
+      const cx = getCenterX(u);
+      const env = Math.sin(u * Math.PI);
+      const endFlare = Math.pow(1 - env, 2.2) * flareEnds;
+      const leftNoise =
+        (Math.sin(u * Math.PI * 3.0 + leftAmpA) * 0.55 +
+          Math.cos(u * Math.PI * 5.0 + leftAmpB) * 0.35 +
+          Math.sin(u * Math.PI * 7.0 + seed * 0.4) * 0.2) *
+        lobeAmp;
+      const rightNoise =
+        (Math.sin(u * Math.PI * 3.2 + rightAmpA) * 0.55 +
+          Math.cos(u * Math.PI * 5.4 + rightAmpB) * 0.35 +
+          Math.sin(u * Math.PI * 7.6 - seed * 0.3) * 0.2) *
+        lobeAmp;
+
+      const wL = Math.max(minW, halfW + extraW + endFlare - env * waistPinch + leftNoise - sideBias * env);
+      const wR = Math.max(minW, halfW + extraW + endFlare - env * waistPinch + rightNoise + sideBias * env);
+      leftPts.push([cx - wL, z]);
+      rightPts.push([cx + wR, z]);
+    }
+    shape.moveTo(leftPts[0][0], -leftPts[0][1]);
+    for (let i = 1; i <= segs; i++) shape.lineTo(leftPts[i][0], -leftPts[i][1]);
+    for (let i = segs; i >= 0; i--) shape.lineTo(rightPts[i][0], -rightPts[i][1]);
+    shape.closePath();
+    return shape;
+  };
+
+  // Helper to build a softly contoured mini-island mound (matches buildIslandMesh silhouette!)
+  const makeContouredMound = (
+    topR: number,
+    botR: number,
+    height: number,
+    lobeSeed: number,
+    mat: THREE.Material,
+  ) => {
+    const geo = new THREE.CylinderGeometry(topR, botR, height, 20);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vz = pos.getZ(i);
+      const d = Math.hypot(vx, vz);
+      if (d < 0.001) continue;
+      const a = Math.atan2(vz, vx);
+      const f =
+        1 +
+        Math.sin(a * 2 + lobeSeed) * 0.16 +
+        Math.cos(a * 3 - lobeSeed * 1.2) * 0.11 +
+        Math.sin(a * 5 + lobeSeed * 0.7) * 0.06;
+      pos.setX(i, vx * f);
+      pos.setZ(i, vz * f);
+    }
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    return mesh;
+  };
+
+  // 1. Wide organic turquoise shoal water halo
+  const shoalGeo = new THREE.ShapeGeometry(makeOrganicShape(1.65, 0.2, 2.2, 0.72, 1.3));
+  const shoal = new THREE.Mesh(shoalGeo, mats.shoalMat);
+  shoal.rotation.x = -Math.PI / 2;
+  shoal.position.y = -0.17;
+  g.add(shoal);
+
+  // 2. Scalloped white shoreline foam contour
+  const foamGeo = new THREE.ShapeGeometry(makeOrganicShape(0.68, 0.14, 1.35, 0.56, 0.95));
+  const foam = new THREE.Mesh(
+    foamGeo,
+    new THREE.MeshBasicMaterial({
+      color: 0xe6faff,
+      transparent: true,
+      opacity: 0.5,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  foam.rotation.x = -Math.PI / 2;
+  foam.position.y = 0.06;
+  g.add(foam);
+
+  // 3. Flat organic wet-sand rock base ribbon (no sharp vertical bridge walls)
+  const ledgeGeo = new THREE.ShapeGeometry(makeOrganicShape(0.4, 0.16, 1.15, 0.52, 0.78));
+  const ledge = new THREE.Mesh(ledgeGeo, mats.rockMat);
+  ledge.rotation.x = -Math.PI / 2;
+  ledge.position.y = 0.09;
+  ledge.receiveShadow = true;
+  g.add(ledge);
+
+  // 4. Flat scalloped sandy spit sheet seamlessly fusing both island beaches
+  const sandSheetGeo = new THREE.ShapeGeometry(makeOrganicShape(0.08, 0.22, 1.1, 0.48, 0.62));
+  const sandSheet = new THREE.Mesh(sandSheetGeo, mats.sandMat);
+  sandSheet.rotation.x = -Math.PI / 2;
+  sandSheet.position.y = 0.24;
+  sandSheet.receiveShadow = true;
+  g.add(sandSheet);
+
+  // 5. Chain of overlapping sloped sandy beach mounds matching the islands' tapered shores!
+  const beachLobeCount = Math.max(5, Math.ceil(exposedSpan / 1.55) + 2);
+  for (let i = 0; i < beachLobeCount; i++) {
+    const t = i / (beachLobeCount - 1);
+    const z = zStart - 0.6 + t * (exposedSpan + 1.2);
+    const u = (z + halfL) / totalLen;
+    const cx = getCenterX(u) + (rng() - 0.5) * 0.42;
+    const endBoost = Math.pow(Math.abs(t * 2 - 1), 1.6) * 0.75;
+    const baseR = halfW * (0.72 + rng() * 0.34) + endBoost;
+    const moundH = 0.72 + rng() * 0.28 + endBoost * 0.25;
+    const mound = makeContouredMound(baseR * 0.72, baseR * 1.08, moundH, seed + i * 2.13, mats.sandMat);
+    mound.position.set(cx, 0.06 + moundH * 0.35, z);
+    mound.scale.set(0.95 + rng() * 0.22, 1, 1.12 + rng() * 0.32);
+    mound.rotation.y = rng() * Math.PI * 2;
+    g.add(mound);
+  }
+
+  // 6. Irregular grassy knolls rising on the flanks and flaring smoothly into both islands
+  //    (dips lower near the narrowest center like a genuine coastal tombolo / sandbar!)
+  const grassLobeCount = Math.max(4, Math.ceil(exposedSpan / 2.2) + 2);
+  for (let i = 0; i < grassLobeCount; i++) {
+    const t = i / (grassLobeCount - 1);
+    const z = zStart - 0.4 + t * (exposedSpan + 0.8);
+    const u = (z + halfL) / totalLen;
+    const distFromMid = Math.abs(t * 2 - 1); // 0 in middle, 1 at island joins
+    // Occasionally leave a sandy gap/saddle near the very center for natural realism
+    if (distFromMid < 0.2 && rng() > 0.45) continue;
+
+    const cx = getCenterX(u) + (rng() - 0.5) * 0.36;
+    const topR = halfW * (0.42 + distFromMid * 0.36 + rng() * 0.2);
+    const botR = topR * (1.28 + rng() * 0.14);
+    const hillH = 0.85 + distFromMid * 1.1 + rng() * 0.42;
+    const knoll = makeContouredMound(topR, botR, hillH, seed + 50 + i * 3.17, mats.grassMat);
+    knoll.position.set(cx, 0.32 + hillH * 0.38, z);
+    knoll.scale.set(0.9 + rng() * 0.25, 1, 1.05 + rng() * 0.35);
+    knoll.rotation.y = rng() * Math.PI * 2;
+    knoll.castShadow = true;
+    g.add(knoll);
+  }
+
+  // 7. Natural asymmetric shoreline boulders & sea pebbles (no straight rows!)
+  const rockCount = Math.max(6, Math.floor(exposedSpan / 1.15));
+  for (let i = 0; i < rockCount; i++) {
+    const t = rng();
+    const z = zStart + 0.4 + t * Math.max(0.5, exposedSpan - 0.8);
+    const u = (z + halfL) / totalLen;
+    const side = rng() > 0.5 ? 1 : -1;
+    const outDist = halfW * (0.55 + rng() * 0.56);
+    const rock = new THREE.Mesh(mats.geos.rock, mats.rockMat);
+    const sc = 0.35 + rng() * 0.52;
+    rock.scale.set(sc * (0.95 + rng() * 0.45), sc * (0.48 + rng() * 0.38), sc * (0.8 + rng() * 0.4));
+    rock.position.set(getCenterX(u) + side * outDist, 0.28 + rng() * 0.24, z);
+    rock.rotation.set(rng() * 1.4, rng() * Math.PI * 2, rng() * 0.8);
+    rock.castShadow = true;
+    g.add(rock);
+  }
+
+  // 8. Natural coastal vegetation clusters matching each map theme
+  const shrubMat =
+    theme === 'tropical'
+      ? mats.palmLeafMat
+      : theme === 'medieval'
+        ? mats.pineLeafMat
+        : mats.oliveLeafMat;
+  const altShrubMat =
+    theme === 'tropical'
+      ? mats.oakLightMat
+      : theme === 'medieval'
+        ? mats.oakLeafMat
+        : mats.cypressLeafMat;
+
+  const bushCount = Math.max(4, Math.floor(exposedSpan / 1.65));
+  for (let i = 0; i < bushCount; i++) {
+    const t = 0.1 + rng() * 0.8;
+    const z = zStart + t * exposedSpan;
+    const u = (z + halfL) / totalLen;
+    const cx = getCenterX(u) + (rng() - 0.5) * halfW * 0.72;
+    const distFromMid = Math.abs(t * 2 - 1);
+    const baseY = 0.88 + distFromMid * 0.46;
+
+    const bush = new THREE.Mesh(mats.geos.rock, i % 2 === 0 ? shrubMat : altShrubMat);
+    const sc = 0.32 + rng() * 0.3;
+    bush.scale.set(sc * (1.1 + rng() * 0.3), sc * (0.72 + rng() * 0.32), sc * (1.0 + rng() * 0.3));
+    bush.position.set(cx, baseY, z);
+    bush.rotation.set(rng() * 0.4, rng() * Math.PI * 2, rng() * 0.4);
+    bush.castShadow = true;
+    g.add(bush);
+
+    if (theme === 'tropical' && rng() > 0.45) {
+      const coral = new THREE.Mesh(mats.geos.rock, mats.coralMats[i % mats.coralMats.length]);
+      coral.scale.set(0.24, 0.12, 0.24);
+      coral.position.set(
+        getCenterX(u) + (rng() > 0.5 ? 1 : -1) * (halfW * (0.78 + rng() * 0.2)),
+        0.52,
+        z + (rng() - 0.5) * 0.4,
+      );
+      g.add(coral);
+    } else if (theme === 'greek' && rng() > 0.4) {
+      const blossom = new THREE.Mesh(mats.geos.sphere8, mats.bougainvilleaMat);
+      blossom.scale.setScalar(0.18 + rng() * 0.08);
+      blossom.position.set(cx + (rng() - 0.5) * 0.25, baseY + sc * 0.72, z);
+      g.add(blossom);
+    }
+  }
+
+  // 9. One or two tiny crooked coastal trees nestled on the wider ends (purely natural silhouette!)
+  [0.14, 0.86].forEach((endT, idx) => {
+    if (exposedSpan < 6.0 && idx === 1) return;
+    const z = zStart + endT * exposedSpan;
+    const u = (z + halfL) / totalLen;
+    const tx = getCenterX(u) + (idx === 0 ? -1 : 1) * (halfW * 0.26);
+    const tree =
+      theme === 'tropical'
+        ? buildPalmTree(rng, mats)
+        : theme === 'medieval'
+          ? buildPineTree(rng, mats)
+          : idx === 0
+            ? buildCypressTree(rng, mats)
+            : buildOliveTree(rng, mats);
+    tree.position.set(tx, 1.18, z);
+    tree.scale.setScalar(theme === 'greek' && idx === 1 ? 0.62 : 0.72);
+    g.add(tree);
   });
+
+  // 10. Small driftwood log (tropical) or mossy stone outcrop (medieval/greek) near shoreline
+  const midU = ((zStart + zEnd) * 0.5 + halfL) / totalLen;
+  if (theme === 'tropical') {
+    const log = new THREE.Mesh(mats.geos.cyl8, mats.darkWoodMat);
+    log.scale.set(0.12, 1.25, 0.12);
+    log.position.set(getCenterX(midU) + (rng() > 0.5 ? 1 : -1) * halfW * 0.45, 0.66, (zStart + zEnd) * 0.5);
+    log.rotation.set(Math.PI / 2 - 0.1, rng() * Math.PI, 0.12);
+    g.add(log);
+  } else {
+    const outcrop = new THREE.Mesh(mats.geos.rock, mats.rockMat);
+    outcrop.scale.set(0.72, 0.58, 0.62);
+    outcrop.position.set(getCenterX(midU) + (rng() > 0.5 ? 1 : -1) * halfW * 0.42, 0.74, (zStart + zEnd) * 0.5);
+    outcrop.rotation.set(0.25, rng() * Math.PI, 0.18);
+    outcrop.castShadow = true;
+    g.add(outcrop);
+  }
 
   return g;
 }
@@ -1751,38 +2362,80 @@ export interface PortRig {
   dispose: () => void;
 }
 
-export function buildPortRig(port: PortDef, index: number, mats: ThemeMaterials): PortRig {
+export function buildPortRig(
+  port: PortDef,
+  index: number,
+  mats: ThemeMaterials,
+  parentIsland?: IslandDef,
+): PortRig {
   const group = new THREE.Group();
   group.position.set(port.x, 0, port.z);
 
   const pierGroup = new THREE.Group();
-  pierGroup.rotation.y = port.pierAngle;
+  const pierFrontZ = 0.7;
+  let pierYaw = port.pierAngle;
+  let pierBackZ = -3.9;
+
+  if (parentIsland) {
+    const dx = port.x - parentIsland.x;
+    const dz = port.z - parentIsland.z;
+    const distToCenter = Math.hypot(dx, dz);
+    if (distToCenter > 0.1) {
+      pierYaw = Math.atan2(dx, dz);
+      const shoreAngle = Math.atan2(dz, dx);
+      const shoreR = getIslandContourRadius(shoreAngle, parentIsland);
+      // Anchor deck securely inside the island's sculpted shoreline so it never floats
+      const anchorBackDist = distToCenter - shoreR * 0.72;
+      pierBackZ = -Math.max(3.9, anchorBackDist);
+    }
+  }
+
+  const pierLen = pierFrontZ - pierBackZ;
+  pierGroup.rotation.y = pierYaw;
+
   const deck = new THREE.Mesh(mats.geos.box, mats.woodDeckMat);
-  deck.scale.set(1.85, 0.24, 4.6);
-  deck.position.set(0, 0.48, -1.6);
+  deck.scale.set(1.85, 0.24, pierLen);
+  deck.position.set(0, 0.48, pierBackZ + pierLen * 0.5);
   deck.receiveShadow = true;
   pierGroup.add(deck);
 
+  // Subtle cross-beams beneath deck along the full span
+  const beamCount = Math.max(2, Math.floor(pierLen / 2.2));
+  for (let i = 0; i < beamCount; i++) {
+    const bz = pierBackZ + 0.55 + (i / Math.max(1, beamCount - 1)) * (pierLen - 0.9);
+    const beam = new THREE.Mesh(mats.geos.box, mats.darkWoodMat);
+    beam.scale.set(1.98, 0.14, 0.18);
+    beam.position.set(0, 0.34, bz);
+    pierGroup.add(beam);
+  }
+
+  // Evenly spaced wooden pilings & sagging mooring ropes reaching all the way to shore
+  const postStartZ = pierBackZ + 0.55;
+  const postEndZ = 0.25;
+  const postSpan = postEndZ - postStartZ;
+  const postSteps = Math.max(2, Math.round(postSpan / 1.85));
+  const postZs: number[] = [];
+  for (let s = 0; s <= postSteps; s++) {
+    postZs.push(postStartZ + (s / postSteps) * postSpan);
+  }
+
   [-0.78, 0.78].forEach((px) => {
-    [-3.1, -1.4, 0.25].forEach((pz) => {
+    for (let s = 0; s < postZs.length; s++) {
+      const pz = postZs[s];
       const post = new THREE.Mesh(mats.geos.pierPost, mats.darkWoodMat);
       post.position.set(px, 0.42, pz);
       pierGroup.add(post);
-    });
-    const rope1 = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(px, 0.92, -3.1),
-      new THREE.Vector3(px, 0.74, -2.25),
-      new THREE.Vector3(px, 0.92, -1.4),
-    ]);
-    const rope2 = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(px, 0.92, -1.4),
-      new THREE.Vector3(px, 0.74, -0.57),
-      new THREE.Vector3(px, 0.92, 0.25),
-    ]);
-    pierGroup.add(
-      new THREE.Mesh(new THREE.TubeGeometry(rope1, 5, 0.032, 4, false), mats.ropeMat),
-      new THREE.Mesh(new THREE.TubeGeometry(rope2, 5, 0.032, 4, false), mats.ropeMat),
-    );
+
+      if (s < postZs.length - 1) {
+        const nextZ = postZs[s + 1];
+        const rope = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(px, 0.92, pz),
+          new THREE.Vector3(px, 0.74, (pz + nextZ) * 0.5),
+          new THREE.Vector3(px, 0.92, nextZ),
+        ]);
+        pierGroup.add(new THREE.Mesh(new THREE.TubeGeometry(rope, 5, 0.032, 4, false), mats.ropeMat));
+      }
+    }
   });
 
   // Iron mooring T-cleats at pier tip

@@ -13,10 +13,13 @@ import {
   formatTimeMs,
   getIslandContourFactor,
   getIslandContourRadius,
+  getIsthmusEndpoints,
   isInsidePort,
   normalizeAngle,
+  pointToSegmentDist,
   resolveBreakwaterCollision,
   resolveIslandCollision,
+  resolveIsthmusCollision,
   resolveSeaBoundary,
   resolveShipPairCollision,
   sanitizeCode,
@@ -201,7 +204,7 @@ describe('Navigation, physics & collisions', () => {
   });
 
   it('computes distinct bounded contour radii across all island shape kinds', () => {
-    const kinds = ['round', 'oval', 'bean', 'crescent', 'ridge', 'starfish'] as const;
+    const kinds = ['round', 'oval', 'bean', 'crescent', 'ridge', 'starfish', 'lagoon', 'fjord'] as const;
     for (const kind of kinds) {
       let minF = Infinity;
       let maxF = -Infinity;
@@ -237,6 +240,18 @@ describe('Navigation, physics & collisions', () => {
     // Clearly far away
     const far = { x: 20, z: 20, vx: 3, vz: 0 };
     assert.equal(resolveBreakwaterCollision(far, bw, SHIP_RADIUS).collided, false);
+  });
+
+  it('pushes ship out of narrow land bridge (isthmus) and bounces velocity cleanly', () => {
+    const ship = { x: 0, z: 0.4, vx: 0, vz: -8 };
+    const res = resolveIsthmusCollision(ship, -10, 0, 10, 0, 1.5, SHIP_RADIUS);
+    assert.equal(res.collided, true);
+    assert.ok(res.impactSpeed > 0);
+    assert.ok(ship.z >= 1.5 + SHIP_RADIUS - 1e-5);
+    assert.ok(ship.vz > 0);
+
+    const clear = { x: 0, z: 8, vx: 2, vz: 0 };
+    assert.equal(resolveIsthmusCollision(clear, -10, 0, 10, 0, 1.5, SHIP_RADIUS).collided, false);
   });
 
   it('detects generous port capture radius accurately', () => {
@@ -387,6 +402,17 @@ describe('Playability & geometry safety across all 10 levels', () => {
             `Level ${level.id} breakwater ${bw.id} tip out of bounds`,
           );
         }
+        // Every breakwater must be physically anchored into at least one island shore
+        const isAnchored = tips.some(([tx, tz]) =>
+          level.islands.some((isl) => {
+            const ang = Math.atan2(tz - isl.z, tx - isl.x);
+            return Math.hypot(tx - isl.x, tz - isl.z) <= getIslandContourRadius(ang, isl) * 0.96;
+          }),
+        );
+        assert.ok(
+          isAnchored,
+          `Level ${level.id} breakwater ${bw.id} must be anchored inside an island`,
+        );
         for (const port of level.ports) {
           assert.ok(
             pointToBwDist(port.x, port.z, bw) >= port.captureRadius * 0.45,
@@ -397,6 +423,58 @@ describe('Playability & geometry safety across all 10 levels', () => {
           assert.ok(
             pointToBwDist(sp.x, sp.z, bw) >= SHIP_RADIUS + 0.8,
             `Level ${level.id} breakwater ${bw.id} too close to spawn`,
+          );
+        }
+      }
+
+      // Every port pierAngle should point outward from its parent island
+      for (const port of level.ports) {
+        const isl = level.islands.find((i) => i.id === port.islandId);
+        assert.ok(isl, `Level ${level.id} port ${port.id} references missing island ${port.islandId}`);
+        const trueAng = Math.atan2(port.x - isl.x, port.z - isl.z);
+        const diff = Math.abs(normalizeAngle(port.pierAngle - trueAng));
+        assert.ok(
+          diff <= 0.15,
+          `Level ${level.id} port ${port.id} pierAngle misaligned by ${diff.toFixed(2)} rad`,
+        );
+      }
+
+      // Every level with more than 6 islands must connect two islands with a narrow isthmus
+      const isthmuses = level.isthmuses ?? [];
+      if (level.islands.length > 6) {
+        assert.ok(
+          isthmuses.length >= 1,
+          `Level ${level.id} (${level.islands.length} islands) must connect two islands with an isthmus`,
+        );
+      }
+      for (const ist of isthmuses) {
+        assert.notEqual(ist.islandA, ist.islandB, `Level ${level.id} isthmus ${ist.id} must link two distinct islands`);
+        const ep = getIsthmusEndpoints(level, ist);
+        assert.ok(ep !== null, `Level ${level.id} isthmus ${ist.id} references missing island`);
+        const islA = level.islands.find((i) => i.id === ist.islandA)!;
+        const islB = level.islands.find((i) => i.id === ist.islandB)!;
+        const angAB = Math.atan2(islB.z - islA.z, islB.x - islA.x);
+        const angBA = Math.atan2(islA.z - islB.z, islA.x - islB.x);
+        const ax = islA.x + Math.cos(angAB) * getIslandContourRadius(angAB, islA) * 0.94;
+        const az = islA.z + Math.sin(angAB) * getIslandContourRadius(angAB, islA) * 0.94;
+        const bx = islB.x + Math.cos(angBA) * getIslandContourRadius(angBA, islB) * 0.94;
+        const bz = islB.z + Math.sin(angBA) * getIslandContourRadius(angBA, islB) * 0.94;
+        for (const port of level.ports) {
+          assert.ok(
+            pointToSegmentDist(port.x, port.z, ax, az, bx, bz) >= ep.halfWidth + SHIP_RADIUS + 1.0,
+            `Level ${level.id} isthmus ${ist.id} blocks port ${port.id}`,
+          );
+        }
+        for (const sp of level.spawnPoints) {
+          assert.ok(
+            pointToSegmentDist(sp.x, sp.z, ax, az, bx, bz) >= ep.halfWidth + SHIP_RADIUS + 1.0,
+            `Level ${level.id} isthmus ${ist.id} too close to spawn`,
+          );
+        }
+        for (const boost of level.boosts) {
+          assert.ok(
+            pointToSegmentDist(boost.x, boost.z, ax, az, bx, bz) >= ep.halfWidth + SHIP_RADIUS + 0.6,
+            `Level ${level.id} isthmus ${ist.id} overlaps boost ${boost.id}`,
           );
         }
       }

@@ -8,6 +8,7 @@ import {
   buildDistantArchipelago,
   buildDolphin,
   buildIslandMesh,
+  buildIsthmusMesh,
   buildMerchantRaft,
   buildPortRig,
   buildSeagull,
@@ -577,8 +578,19 @@ export class SeaSceneEngine {
       this.islandAnims.push(anim);
     }
 
+    if (level.isthmuses) {
+      for (const ist of level.isthmuses) {
+        const a = level.islands.find((i) => i.id === ist.islandA);
+        const b = level.islands.find((i) => i.id === ist.islandB);
+        if (a && b) {
+          this.levelGroup.add(buildIsthmusMesh(a, b, ist, level.theme, mats));
+        }
+      }
+    }
+
     level.ports.forEach((port, idx) => {
-      const rig = buildPortRig(port, idx + 1, mats);
+      const parentIsland = level.islands.find((i) => i.id === port.islandId);
+      const rig = buildPortRig(port, idx + 1, mats, parentIsland);
       this.levelGroup.add(rig.group);
       this.portRigs.push(rig);
     });
