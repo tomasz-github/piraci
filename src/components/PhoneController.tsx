@@ -24,6 +24,7 @@ import {
   type ShipState,
 } from '../../shared/gameTypes';
 import { LEVELS, getDailyChallenge, getLevelById } from '../../shared/levels';
+import { computePhoneTiltAngles } from '../../shared/physics';
 import { formatTimeMs } from '../game/storage';
 
 const THEME_NAMES: Record<MapTheme, string> = {
@@ -42,6 +43,7 @@ const STORAGE_PLAYER_KEY = 'kurs-na-port:phone-player:v1';
 
 interface SavedPhonePrefs {
   playerId: string;
+  sessionToken?: string;
   name: string;
   colorIndex: number;
 }
@@ -101,14 +103,17 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
   const heldDirRef = useRef({ left: false, right: false });
   const joinInfoRef = useRef({ name: prefs.name, colorIndex: prefs.colorIndex, expectedPlayers: 1 });
   const phaseRef = useRef<RoomSnapshot['phase']>('lobby');
-  const calibrationRef = useRef({ beta: 35, gamma: 0, hasBaseline: false });
-  const rawTiltRef = useRef({ beta: 35, gamma: 0 });
+  const calibrationRef = useRef({ steerDeg: 0, forwardDeg: -35, orient: 0, hasBaseline: false });
+  const rawTiltRef = useRef({ steerDeg: 0, forwardDeg: -35, orient: 0 });
   const padRef = useRef<HTMLDivElement | null>(null);
   const padActiveRef = useRef(false);
   const touchAnchorRef = useRef({ x: 0, y: 0 });
   const flashTimerRef = useRef(0);
   const lastMotionAtRef = useRef(0);
+  const sessionTokenRef = useRef<string | undefined>(prefs.sessionToken);
+  const lastUiRef = useRef({ steer: 0, throttle: 0 });
 
+  sessionTokenRef.current = prefs.sessionToken;
   joinInfoRef.current = { name: nameDraft, colorIndex, expectedPlayers: expectedPlayersDraft };
   phaseRef.current = snapshot?.phase ?? 'lobby';
 
@@ -175,6 +180,7 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
             type: 'player:join',
             roomCode,
             playerId: prefs.playerId,
+            sessionToken: sessionTokenRef.current,
             name: joinInfoRef.current.name,
             colorIndex: joinInfoRef.current.colorIndex,
             expectedPlayers: joinInfoRef.current.expectedPlayers,
@@ -192,6 +198,14 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
         if (msg.type === 'error') {
           setErrorText(msg.message ?? 'Błąd połączenia z pokojem.');
         } else if (msg.type === 'joined' && msg.snapshot) {
+          if (msg.sessionToken && msg.sessionToken !== sessionTokenRef.current) {
+            sessionTokenRef.current = msg.sessionToken;
+            setPrefs((prev) => {
+              const next = { ...prev, sessionToken: msg.sessionToken };
+              savePrefs(next);
+              return next;
+            });
+          }
           setSnapshot(msg.snapshot);
           const found = msg.snapshot.players.find((p) => p.id === prefs.playerId);
           setMyShip(found ?? null);
@@ -230,8 +244,13 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         setWsConnected(false);
+        // Stop auto-reconnecting if the host intentionally reset the room or removed this player
+        if (ev.code === 4001 || ev.code === 4002) {
+          setJoined(false);
+          return;
+        }
         if (!closedByEffect) {
           retryTimer = window.setTimeout(connect, 1400);
         }
@@ -290,8 +309,16 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
           throttle: Number(throttle.toFixed(3)),
         } satisfies ClientToServerMessage),
       );
-      setSteerUi(steer);
-      setThrottleUi(throttle);
+      const roundedSteer = Number(steer.toFixed(2));
+      const roundedThrottle = Number(throttle.toFixed(2));
+      if (roundedSteer !== lastUiRef.current.steer) {
+        lastUiRef.current.steer = roundedSteer;
+        setSteerUi(steer);
+      }
+      if (roundedThrottle !== lastUiRef.current.throttle) {
+        lastUiRef.current.throttle = roundedThrottle;
+        setThrottleUi(throttle);
+      }
     }, 50);
     return () => window.clearInterval(timer);
   }, [joined, mode, autoSail]);
@@ -305,27 +332,27 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
       lastMotionAtRef.current = Date.now();
       const rawBeta = ev.beta ?? 0;
       const rawGamma = ev.gamma ?? 0;
-      rawTiltRef.current = { beta: rawBeta, gamma: rawGamma };
+      const rawOrient =
+        window.screen?.orientation?.angle ?? (window as unknown as { orientation?: number }).orientation ?? 0;
+      const orient = ((Math.round(rawOrient / 90) * 90) % 360 + 360) % 360;
 
-      if (!calibrationRef.current.hasBaseline) {
-        calibrationRef.current = { beta: rawBeta, gamma: rawGamma, hasBaseline: true };
+      // Project gravity onto screen axes to eliminate ±90° Euler sign-flips near vertical!
+      const tilt = computePhoneTiltAngles(rawBeta, rawGamma, orient);
+      rawTiltRef.current = { steerDeg: tilt.steerDeg, forwardDeg: tilt.forwardDeg, orient };
+
+      if (!calibrationRef.current.hasBaseline || calibrationRef.current.orient !== orient) {
+        calibrationRef.current = {
+          steerDeg: tilt.steerDeg,
+          forwardDeg: tilt.forwardDeg,
+          orient,
+          hasBaseline: true,
+        };
+        controlRef.current.steer = 0;
+        return;
       }
 
-      // Account for screen orientation on Samsung phones (portrait vs landscape!)
-      const orientAngle =
-        (window.screen?.orientation?.angle ?? (window as unknown as { orientation?: number }).orientation ?? 0) %
-        360;
-
-      let dSteerDeg = rawGamma - calibrationRef.current.gamma;
-      let dSpeedDeg = rawBeta - calibrationRef.current.beta;
-
-      if (orientAngle === 90) {
-        dSteerDeg = rawBeta - calibrationRef.current.beta;
-        dSpeedDeg = -(rawGamma - calibrationRef.current.gamma);
-      } else if (orientAngle === 270 || orientAngle === -90) {
-        dSteerDeg = -(rawBeta - calibrationRef.current.beta);
-        dSpeedDeg = rawGamma - calibrationRef.current.gamma;
-      }
+      const dSteerDeg = tilt.steerDeg - calibrationRef.current.steerDeg;
+      const tiltForward = tilt.forwardDeg - calibrationRef.current.forwardDeg;
 
       // Calm, kid-friendly tilt curve: generous deadzone (7.5°), gentle full turn at 48°, softer cap (0.76)
       const applySoftCurve = (deg: number, dz: number, maxDeg: number, power: number) => {
@@ -336,8 +363,6 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
       };
 
       const steer = applySoftCurve(dSteerDeg, 7.5, 48, 1.45) * 0.76;
-      // Tilt forward (phone top away from player -> beta decreases) = gently faster; keep steady in autoSail
-      const tiltForward = -dSpeedDeg;
       const throttle = autoSail
         ? tiltForward < -28
           ? -0.2
@@ -399,8 +424,9 @@ export function PhoneController({ roomCode }: { roomCode: string }) {
 
   const handleCalibrate = () => {
     calibrationRef.current = {
-      beta: rawTiltRef.current.beta,
-      gamma: rawTiltRef.current.gamma,
+      steerDeg: rawTiltRef.current.steerDeg,
+      forwardDeg: rawTiltRef.current.forwardDeg,
+      orient: rawTiltRef.current.orient,
       hasBaseline: true,
     };
     controlRef.current.steer = 0;

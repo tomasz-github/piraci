@@ -51,6 +51,57 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+/**
+ * Projects the gravity vector from W3C DeviceOrientation Euler angles (beta, gamma)
+ * onto the phone's screen axes. Unlike raw beta/gamma subtraction, this never suffers
+ * from ±90° Euler sign-flips when holding the phone upright or crossing vertical.
+ *
+ * Returns:
+ * - steerDeg: [-90..90], negative = tilted LEFT (port / bakburta), positive = RIGHT (starboard)
+ * - forwardDeg: [-180..180], increases as top edge tilts away/forward from player
+ */
+export function computePhoneTiltAngles(
+  betaDeg: number,
+  gammaDeg: number,
+  screenAngle = 0,
+): { steerDeg: number; forwardDeg: number } {
+  const b = (betaDeg * Math.PI) / 180;
+  const g = (gammaDeg * Math.PI) / 180;
+  const cB = Math.cos(b);
+  const sB = Math.sin(b);
+  const cG = Math.cos(g);
+  const sG = Math.sin(g);
+
+  // Gravity vector in device frame (x = right edge, y = top edge, z = out of screen)
+  // From W3C R_x(beta) * R_y(gamma) third row (world UP), negated for gravity:
+  const gX = cB * sG;
+  const gY = -sB;
+  const gZ = -cB * cG;
+
+  const orient = ((Math.round(screenAngle / 90) * 90) % 360 + 360) % 360;
+  let gRight = gX;
+  let gUp = gY;
+  if (orient === 90) {
+    // Landscape-left: phone top edge is on player's LEFT
+    gRight = -gY;
+    gUp = gX;
+  } else if (orient === 180) {
+    // Portrait upside-down
+    gRight = -gX;
+    gUp = -gY;
+  } else if (orient === 270) {
+    // Landscape-right: phone top edge is on player's RIGHT
+    gRight = gY;
+    gUp = -gX;
+  }
+
+  const radToDeg = 180 / Math.PI;
+  return {
+    steerDeg: Math.asin(clamp(gRight, -1, 1)) * radToDeg,
+    forwardDeg: Math.atan2(gUp, -gZ) * radToDeg,
+  };
+}
+
 export function findNearestUnvisitedPort(
   level: LevelDef,
   visitedIds: string[],

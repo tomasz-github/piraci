@@ -226,6 +226,8 @@ export interface ClientToServerMessage {
   isDailyMode?: boolean;
   expectedPlayers?: number;
   playerId?: string;
+  sessionToken?: string;
+  hostToken?: string;
   name?: string;
   colorIndex?: number;
   steer?: number;
@@ -237,6 +239,8 @@ export interface ServerToClientMessage {
   type: 'snapshot' | 'joined' | 'error' | 'pong' | 'feedback';
   snapshot?: RoomSnapshot;
   playerId?: string;
+  sessionToken?: string;
+  hostToken?: string;
   roomCode?: string;
   player?: ShipState;
   message?: string;

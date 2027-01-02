@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import 'dotenv/config';
 import express from 'express';
 import http from 'http';
@@ -19,6 +20,7 @@ import {
 import { getDailyChallenge, getLevelById } from './shared/levels.ts';
 import {
   SHIP_PAIR_MIN_DIST,
+  SHIP_RADIUS,
   calculateFinishRewards,
   calculatePortPoints,
   clamp,
@@ -45,9 +47,24 @@ const PORT = Number(process.env.PORT) || 3000;
 const TICK_HZ = 30;
 const DT = 1 / TICK_HZ;
 const MAX_PLAYERS = 6;
+const MAX_ROOMS = 200;
+const MAX_MSGS_PER_SEC = 60;
 const ROOM_TTL_MS = 1000 * 60 * 60 * 2; // 2 hours idle cleanup
 
+function generateToken(): string {
+  return crypto.randomBytes(18).toString('base64url');
+}
+
+function tokensMatch(expected: string, provided: unknown): boolean {
+  if (typeof provided !== 'string' || !expected || !provided) return false;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(provided, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 interface PlayerInternal extends ShipState {
+  sessionToken: string;
   actualSteer: number;
   lastInputAt: number;
   disconnectedAt: number | null;
@@ -55,6 +72,7 @@ interface PlayerInternal extends ShipState {
 
 interface RoomState {
   roomCode: string;
+  hostToken: string | null;
   levelId: number;
   isDailyMode: boolean;
   dailyChallenge: DailyChallengeInfo;
@@ -103,12 +121,28 @@ function ensureLeader(room: RoomState): void {
   room.leaderPlayerId = next ? next.id : null;
 }
 
-function getOrCreateRoom(rawCode?: string): RoomState {
+function getOrCreateRoom(rawCode?: string): RoomState | null {
   const code = sanitizeCode(rawCode);
   let room = rooms.get(code);
   if (!room) {
+    if (rooms.size >= MAX_ROOMS) {
+      let oldestIdleCode: string | null = null;
+      let oldestAt = Infinity;
+      for (const [k, r] of rooms.entries()) {
+        if (r.hosts.size === 0 && r.playerSockets.size === 0 && r.lastActivityAt < oldestAt) {
+          oldestAt = r.lastActivityAt;
+          oldestIdleCode = k;
+        }
+      }
+      if (oldestIdleCode) {
+        rooms.delete(oldestIdleCode);
+      } else {
+        return null;
+      }
+    }
     room = {
       roomCode: code,
+      hostToken: null,
       levelId: 1,
       isDailyMode: false,
       dailyChallenge: getDailyChallenge(),
@@ -480,10 +514,9 @@ function stepRoom(room: RoomState) {
     }
 
     // Moving merchant raft collisions
-    const shipRadius = 1.65;
     for (const raft of raftPositions) {
       const def = level.rafts.find((r) => r.id === raft.id);
-      const rRad = (def?.radius ?? 2.2) + shipRadius;
+      const rRad = (def?.radius ?? 2.2) + SHIP_RADIUS;
       const dx = player.x - raft.x;
       const dz = player.z - raft.z;
       const dist = Math.hypot(dx, dz);
@@ -731,8 +764,20 @@ async function startServer() {
     let joinedRoom: RoomState | null = null;
     let role: 'host' | 'player' | null = null;
     let socketPlayerId: string | null = null;
+    let msgWindowStart = Date.now();
+    let msgWindowCount = 0;
 
     ws.on('message', (rawData) => {
+      const nowMs = Date.now();
+      if (nowMs - msgWindowStart >= 1000) {
+        msgWindowStart = nowMs;
+        msgWindowCount = 0;
+      }
+      msgWindowCount++;
+      if (msgWindowCount > MAX_MSGS_PER_SEC) {
+        return;
+      }
+
       let msg: ClientToServerMessage;
       try {
         const parsed = JSON.parse(String(rawData));
@@ -751,11 +796,30 @@ async function startServer() {
 
       if (msg.type === 'host:join') {
         const room = getOrCreateRoom(msg.roomCode);
+        if (!room) {
+          sendJson(ws, { type: 'error', message: 'Serwer osiągnął limit aktywnych pokoi.' });
+          return;
+        }
+        if (room.hosts.size > 0 && room.hostToken && !tokensMatch(room.hostToken, msg.hostToken)) {
+          sendJson(ws, {
+            type: 'error',
+            message: 'Ten pokój ma już aktywnego gospodarza. Zmień kod pokoju.',
+          });
+          return;
+        }
+        if (!room.hostToken || !tokensMatch(room.hostToken, msg.hostToken)) {
+          room.hostToken = generateToken();
+        }
         joinedRoom = room;
         role = 'host';
         room.hosts.add(ws);
         room.lastActivityAt = Date.now();
-        sendJson(ws, { type: 'joined', roomCode: room.roomCode, snapshot: buildSnapshot(room, false) });
+        sendJson(ws, {
+          type: 'joined',
+          roomCode: room.roomCode,
+          hostToken: room.hostToken,
+          snapshot: buildSnapshot(room, false),
+        });
         return;
       }
 
@@ -776,6 +840,7 @@ async function startServer() {
           const level = getLevelById(joinedRoom.levelId);
           const p: PlayerInternal = {
             id: pid,
+            sessionToken: generateToken(),
             name: 'Kapitan Fala',
             color: palette.color,
             accent: palette.accent,
@@ -832,14 +897,20 @@ async function startServer() {
       }
 
       if (msg.type === 'host:reset_room' && joinedRoom && role === 'host') {
-        for (const sock of joinedRoom.playerSockets.values()) {
+        const socketsToClose = Array.from(joinedRoom.playerSockets.values());
+        joinedRoom.playerSockets.clear();
+        joinedRoom.players.clear();
+        for (const sock of socketsToClose) {
           sendJson(sock, {
             type: 'error',
             message: 'Pokój został zresetowany przez gospodarza. Dołącz ponownie.',
           });
+          try {
+            sock.close(4001, 'Room reset');
+          } catch {
+            // Ignore close error
+          }
         }
-        joinedRoom.playerSockets.clear();
-        joinedRoom.players.clear();
         joinedRoom.levelId = 1;
         joinedRoom.isDailyMode = false;
         joinedRoom.expectedPlayers = 1;
@@ -904,6 +975,14 @@ async function startServer() {
           joinedRoom.players.has(socketPlayerId) &&
           (joinedRoom.phase === 'lobby' || joinedRoom.phase === 'finished')
         ) {
+          ensureLeader(joinedRoom);
+          if (joinedRoom.leaderPlayerId && joinedRoom.leaderPlayerId !== socketPlayerId) {
+            sendJson(ws, {
+              type: 'error',
+              message: 'Planszę wybiera pierwszy kapitan (lider).',
+            });
+            return;
+          }
           const level = getLevelById(Number(msg.levelId) || 1);
           joinedRoom.levelId = level.id;
           joinedRoom.isDailyMode = Boolean(msg.isDailyMode);
@@ -921,6 +1000,7 @@ async function startServer() {
           const level = getLevelById(joinedRoom.levelId);
           const p: PlayerInternal = {
             id: pid,
+            sessionToken: generateToken(),
             name: sanitizeName(msg.name, 'Kapitan Klawiatura'),
             color: palette.color,
             accent: palette.accent,
@@ -966,8 +1046,13 @@ async function startServer() {
           joinedRoom.players.delete(msg.playerId);
           const sock = joinedRoom.playerSockets.get(msg.playerId);
           if (sock) {
-            sendJson(sock, { type: 'error', message: 'Kapitan został odłączony od stołu.' });
             joinedRoom.playerSockets.delete(msg.playerId);
+            sendJson(sock, { type: 'error', message: 'Kapitan został odłączony od stołu.' });
+            try {
+              sock.close(4002, 'Player removed');
+            } catch {
+              // Ignore close error
+            }
           }
           let idx = 0;
           for (const p of joinedRoom.players.values()) p.slotIndex = idx++;
@@ -979,14 +1064,24 @@ async function startServer() {
 
       if ((msg.type === 'player:join' || msg.type === 'player:rejoin') && msg.roomCode) {
         const room = getOrCreateRoom(msg.roomCode);
-        joinedRoom = room;
-        role = 'player';
+        if (!room) {
+          sendJson(ws, { type: 'error', message: 'Serwer osiągnął limit aktywnych pokoi.' });
+          return;
+        }
         room.lastActivityAt = Date.now();
 
         const rawRequestedId = sanitizePlayerId(msg.playerId);
         const requestedId = rawRequestedId === 'host-kbd-1' ? '' : rawRequestedId;
         const hadNoActivePlayers = getReadyPlayerCount(room) === 0;
         let player = requestedId ? room.players.get(requestedId) : undefined;
+
+        if (player && !tokensMatch(player.sessionToken, msg.sessionToken)) {
+          sendJson(ws, {
+            type: 'error',
+            message: 'Nie można przejąć istniejącego statku innego kapitana.',
+          });
+          return;
+        }
 
         if (!player) {
           if (room.players.size >= MAX_PLAYERS) {
@@ -1006,6 +1101,7 @@ async function startServer() {
           const goldenOrder = room.isDailyMode && room.dailyChallenge.modifier === 'golden_order';
           player = {
             id: pid,
+            sessionToken: generateToken(),
             name: sanitizeName(msg.name, palette.name),
             color: palette.color,
             accent: palette.accent,
@@ -1053,13 +1149,17 @@ async function startServer() {
         }
         ensureLeader(room);
 
+        joinedRoom = room;
+        role = 'player';
         socketPlayerId = player.id;
         room.playerSockets.set(player.id, ws);
+        const { sessionToken, ...publicPlayer } = player;
         sendJson(ws, {
           type: 'joined',
           roomCode: room.roomCode,
           playerId: player.id,
-          player,
+          sessionToken,
+          player: publicPlayer,
           snapshot: buildSnapshot(room, false),
         });
         broadcastRoom(room);
@@ -1073,9 +1173,19 @@ async function startServer() {
           const safeIdx = sanitizeColorIndex(msg.colorIndex, PLAYER_PALETTES.length);
           if (safeIdx !== null) {
             const pal = PLAYER_PALETTES[safeIdx];
-            player.color = pal.color;
-            player.accent = pal.accent;
-            player.emblem = pal.emblem;
+            const colorTaken = Array.from(joinedRoom.players.values()).some(
+              (other) => other.id !== player.id && other.color === pal.color,
+            );
+            if (colorTaken) {
+              sendJson(ws, {
+                type: 'error',
+                message: 'Ten kolor statku jest już zajęty przez innego kapitana.',
+              });
+            } else {
+              player.color = pal.color;
+              player.accent = pal.accent;
+              player.emblem = pal.emblem;
+            }
           }
           broadcastRoom(joinedRoom);
         }

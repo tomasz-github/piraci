@@ -8,6 +8,7 @@ import {
   calculateFinishRewards,
   calculatePortPoints,
   clamp,
+  computePhoneTiltAngles,
   computeRaftPositions,
   findNearestUnvisitedPort,
   formatTimeMs,
@@ -614,14 +615,45 @@ describe('Security validation, ship collisions & daily streaks', () => {
     assert.equal(afterGap.bestScoresByDate['2026-12-21'], 640);
   });
 
-  it('steers right when steer=+1 and left when steer=-1 from north heading', () => {
-    const turnRate = 1.65;
+  it('steers port (left) for steer=-1 and starboard (right) for steer=+1 from every heading', () => {
+    const turnRate = 1.45;
     const dt = 1 / 30;
-    const headingNorth = Math.PI;
-    const afterRight = normalizeAngle(headingNorth - 1 * turnRate * dt);
-    const afterLeft = normalizeAngle(headingNorth - -1 * turnRate * dt);
-    // Forward vector is (sin(angle), cos(angle)); +X is right, -Z is north/up
-    assert.ok(Math.sin(afterRight) > 0, 'steer=+1 should steer right (+X)');
-    assert.ok(Math.sin(afterLeft) < 0, 'steer=-1 should steer left (-X)');
+    const headings = [0, Math.PI / 2, Math.PI, -Math.PI / 2];
+    for (const h of headings) {
+      // Ship-local axes: forward = (sin(h), cos(h)), starboard (right) = (-cos(h), sin(h))
+      const starX = -Math.cos(h);
+      const starZ = Math.sin(h);
+      const afterRight = normalizeAngle(h - 1 * turnRate * dt);
+      const afterLeft = normalizeAngle(h - -1 * turnRate * dt);
+      const rightDot = Math.sin(afterRight) * starX + Math.cos(afterRight) * starZ;
+      const leftDot = Math.sin(afterLeft) * starX + Math.cos(afterLeft) * starZ;
+      assert.ok(rightDot > 0, `heading ${h.toFixed(2)}: steer=+1 must turn starboard (right)`);
+      assert.ok(leftDot < 0, `heading ${h.toFixed(2)}: steer=-1 must turn port (left / bakburta)`);
+    }
+  });
+
+  it('keeps phone tilt steering continuous without sign-flips across vertical Euler wraparound', () => {
+    // Portrait: phone held 30 deg LEFT crossing vertical (beta 60->120, gamma -88->+88 flip!)
+    const beforeFlip = computePhoneTiltAngles(60.0, -88.0, 0);
+    const afterFlip = computePhoneTiltAngles(120.0, 88.0, 0);
+    assert.ok(beforeFlip.steerDeg < -25, `expected left tilt before flip, got ${beforeFlip.steerDeg}`);
+    assert.ok(afterFlip.steerDeg < -25, `expected left tilt after flip, got ${afterFlip.steerDeg}`);
+    assert.ok(Math.abs(beforeFlip.steerDeg - afterFlip.steerDeg) < 0.2);
+
+    // Landscape 90° and 270° crossing vertical (beta jumps ±30° -> ±150° & gamma flips ±89°)
+    const l90a = computePhoneTiltAngles(-30.0, -89.0, 90);
+    const l90b = computePhoneTiltAngles(-150.0, 89.0, 90);
+    assert.ok(l90a.steerDeg < -25 && l90b.steerDeg < -25);
+    assert.ok(Math.abs(l90a.steerDeg - l90b.steerDeg) < 0.2);
+
+    const l270a = computePhoneTiltAngles(30.0, 89.0, 270);
+    const l270b = computePhoneTiltAngles(150.0, -89.0, 270);
+    assert.ok(l270a.steerDeg < -25 && l270b.steerDeg < -25);
+    assert.ok(Math.abs(l270a.steerDeg - l270b.steerDeg) < 0.2);
+
+    // Upside-down portrait (180°) also keeps left = negative, right = positive
+    const p180Left = computePhoneTiltAngles(0, 25, 180);
+    const p180Right = computePhoneTiltAngles(0, -25, 180);
+    assert.ok(p180Left.steerDeg < -20 && p180Right.steerDeg > 20);
   });
 });

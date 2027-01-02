@@ -148,7 +148,13 @@ export function HostBoard() {
 
       ws.onopen = () => {
         setWsStatus('open');
-        ws.send(JSON.stringify({ type: 'host:join', roomCode }));
+        let savedHostToken: string | undefined;
+        try {
+          savedHostToken = sessionStorage.getItem(`kurs-na-port:host-token:${roomCode}`) ?? undefined;
+        } catch {
+          // Ignore storage error
+        }
+        ws.send(JSON.stringify({ type: 'host:join', roomCode, hostToken: savedHostToken }));
       };
 
       ws.onmessage = (ev) => {
@@ -160,6 +166,20 @@ export function HostBoard() {
         }
         if (msg.type === 'error') {
           showToast(msg.message ?? 'Operacja niemożliwa', undefined, '#f59e0b');
+        } else if (msg.type === 'joined') {
+          if (msg.hostToken) {
+            try {
+              sessionStorage.setItem(`kurs-na-port:host-token:${roomCode}`, msg.hostToken);
+            } catch {
+              // Ignore storage error
+            }
+          }
+          if (msg.snapshot) {
+            const snap = msg.snapshot;
+            const level = getLevelById(snap.levelId);
+            setSnapshot(snap);
+            engineRef.current?.syncSnapshot(snap, level);
+          }
         } else if (msg.type === 'snapshot' && msg.snapshot) {
           const snap = msg.snapshot;
           const level = getLevelById(snap.levelId);
@@ -247,11 +267,22 @@ export function HostBoard() {
 
   // Keyboard steering loop for solo desktop play / quick testing
   useEffect(() => {
+    if (openModal !== 'none') {
+      keysRef.current.clear();
+    }
+    const isEditableTarget = (el: EventTarget | null) => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+    };
     const onDown = (e: KeyboardEvent) => {
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) {
-        if (openModal === 'none') e.preventDefault();
+      if (openModal !== 'none' || isEditableTarget(e.target)) {
+        return;
       }
-      if (e.key.toLowerCase() === 'h' && openModal === 'none') {
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) {
+        e.preventDefault();
+      }
+      if (e.key.toLowerCase() === 'h') {
         setDockOpen((d) => !d);
         return;
       }
@@ -260,8 +291,12 @@ export function HostBoard() {
     const onUp = (e: KeyboardEvent) => {
       keysRef.current.delete(e.key.toLowerCase());
     };
+    const onBlur = () => {
+      keysRef.current.clear();
+    };
     window.addEventListener('keydown', onDown);
     window.addEventListener('keyup', onUp);
+    window.addEventListener('blur', onBlur);
 
     let sentIdle = true;
     const timer = window.setInterval(() => {
@@ -290,6 +325,7 @@ export function HostBoard() {
     return () => {
       window.removeEventListener('keydown', onDown);
       window.removeEventListener('keyup', onUp);
+      window.removeEventListener('blur', onBlur);
       window.clearInterval(timer);
     };
   }, [openModal]);
